@@ -46,8 +46,11 @@
 //! coloured output with the escapes stripped: see
 //! `no_color_is_not_the_painted_output_with_escapes_removed`.
 
+use std::collections::BTreeSet;
+
 use templedb_db::{
-    Clock, Freshness, InvariantResult, MachineReconcile, Reconciliation, SummaryFacts,
+    live_check_names, Clock, Freshness, InvariantResult, MachineReconcile, Reconciliation,
+    SummaryFacts,
 };
 
 use crate::{py_str_opt, thousands};
@@ -246,7 +249,35 @@ fn systemd(out: &mut Vec<String>, p: Paint) {
 fn doctor(out: &mut Vec<String>, facts: &SummaryFacts, clock: &Clock, p: Paint) {
     out.push(String::new());
     out.push(p.c("── Doctor invariants (latest results) ──", Colour::Accent));
-    let checks = &facts.invariants;
+
+    // The roster, and the three lists it cuts the recorded rows into.
+    //
+    // `live` is the set of invariants that *exist*; the rows are what
+    // has been *recorded*. They are different questions and the pane
+    // asks both. See `doctor::CHECK_NAMES` for where the roster comes
+    // from and what keeps it honest, and the README's *The check that
+    // could not fail* for what counting the rows instead cost upstream.
+    let live = live_check_names();
+    let (checks, retired): (Vec<&InvariantResult>, Vec<&InvariantResult>) = facts
+        .invariants
+        .iter()
+        .partition(|c| live.contains(c.check_name.as_str()));
+    // `partition` keeps each side in the input's order, which is what
+    // Python's two list comprehensions over `recorded` do. That matters
+    // for `retired`, whose line prints the first three.
+    let recorded: BTreeSet<&str> = facts
+        .invariants
+        .iter()
+        .map(|c| c.check_name.as_str())
+        .collect();
+    // `sorted(live - recorded)`: a `BTreeSet` difference is already in
+    // that order, which is why `doctor::live_check_names` returns one.
+    let never_run: Vec<&str> = live.difference(&recorded).copied().collect();
+
+    // The emptiness test is on the **filtered** list, not on the rows,
+    // and the difference is reachable: a database holding results for
+    // retired checks only prints this line and neither the retired line
+    // nor the never-run one, because Python puts both inside the `else`.
     if checks.is_empty() {
         out.push(format!(
             "  {}",
@@ -262,8 +293,12 @@ fn doctor(out: &mut Vec<String>, facts: &SummaryFacts, clock: &Clock, p: Paint) 
     // errored did not run, so its `issue_count` is left over from the
     // last run that did. Python records the bug this prevented: a check
     // dead for days kept reporting `389 issue(s)`.
-    let errored: Vec<&InvariantResult> = checks.iter().filter(|c| c.could_not_run()).collect();
-    let violated: Vec<&InvariantResult> = checks.iter().filter(|c| c.violated()).collect();
+    let errored: Vec<&InvariantResult> = checks
+        .iter()
+        .filter(|c| c.could_not_run())
+        .copied()
+        .collect();
+    let violated: Vec<&InvariantResult> = checks.iter().filter(|c| c.violated()).copied().collect();
     let summary_colour = if violated.is_empty() && errored.is_empty() {
         Colour::Green
     } else {
@@ -292,22 +327,71 @@ fn doctor(out: &mut Vec<String>, facts: &SummaryFacts, clock: &Clock, p: Paint) 
             Colour::Yellow,
         )
     };
+    // `live.len()`, not `checks.len()`: a check that exists and has
+    // never been recorded is tracked and unmeasured, and saying "55
+    // tracked" while showing 48 results would be the same omission in
+    // the other direction. Python's comment says exactly this.
     out.push(format!(
         "  {}{}{}",
         p.c(
-            &format!("{} invariants tracked; ", checks.len()),
+            &format!("{} invariants tracked; ", live.len()),
             Colour::Muted
         ),
         p.c(&counts, summary_colour),
         stale_note,
     ));
+    if !never_run.is_empty() {
+        out.push(format!(
+            "  {}",
+            p.c(
+                &format!(
+                    "{} never run: {}{}",
+                    never_run.len(),
+                    never_run
+                        .iter()
+                        .take(3)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if never_run.len() > 3 { " …" } else { "" },
+                ),
+                Colour::Yellow
+            ),
+        ));
+    }
+    if !retired.is_empty() {
+        // Named, not hidden: the rows are real history, they are just
+        // not evidence about a property that still exists.
+        //
+        // The truncation is silent here and elided with ` …` on the
+        // line above, and that asymmetry is Python's rather than this
+        // port's — `never_run[:3]` has the conditional ellipsis and
+        // `retired[:3]` does not. Reproduced, not tidied: it is on
+        // stdout, and the sweep diffs stdout.
+        out.push(format!(
+            "  {}",
+            p.c(
+                &format!(
+                    "{} retired check(s) still in invariant_checks: {}",
+                    retired.len(),
+                    retired
+                        .iter()
+                        .take(3)
+                        .map(|c| c.check_name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                Colour::Muted
+            ),
+        ));
+    }
 
     // Problems first. Slicing `checks[:3]` by recency — which an
     // earlier revision of Python did — hides a violated check behind
     // three that merely ran later.
     let problems: Vec<&InvariantResult> = errored.iter().chain(violated.iter()).copied().collect();
     let spotlight: Vec<&InvariantResult> = if problems.is_empty() {
-        checks.iter().take(3).collect()
+        checks.iter().take(3).copied().collect()
     } else {
         problems.iter().take(3).copied().collect()
     };
@@ -615,7 +699,9 @@ fn handoffs(out: &mut Vec<String>, facts: &SummaryFacts, addressee: &str, p: Pai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use templedb_db::{AdapterRuns, GraphFacts, HandoffInbox, HygieneRow, ReconciliationCounts};
+    use templedb_db::{
+        AdapterRuns, GraphFacts, HandoffInbox, HygieneRow, ReconciliationCounts, CHECK_NAMES,
+    };
 
     /// The instant every test below renders at. Chosen so the fixture's
     /// timestamps land on both sides of each threshold.
@@ -712,13 +798,39 @@ mod tests {
                 },
             ],
             invariants: vec![
+                // Every name here is a member of `doctor::CHECK_NAMES`,
+                // and that is a requirement rather than a nicety since
+                // step 73: the pane partitions the rows by roster
+                // membership, so a fixture of invented names lands
+                // entirely in `retired`, leaves `checks` empty and
+                // renders `(no doctor runs …)`. The five were
+                // `no_orphans`, `no_cycles`, `needs_python`,
+                // `no_dangling_refs` and `no_dupe_paths` until then —
+                // readable, and names of nothing. Same shape as the
+                // README's *Fixture content hashes are names*: a
+                // fixture value that only looks like the real thing
+                // sends every test down one branch.
+                //
                 // Fresh and passing, which is the branch that prints an
                 // empty age through `_c`.
-                invariant("no_orphans", "ok", 0, "2026-10-17 11:59:00"),
-                invariant("no_cycles", "violated", 3, "2026-10-16 09:00:00"),
-                invariant("needs_python", "error", 389, "2026-10-16 09:00:00"),
-                invariant("no_dangling_refs", "violated", 12, "2026-10-16 09:00:00"),
-                invariant("no_dupe_paths", "violated", 1, "2026-10-16 09:00:00"),
+                invariant("foreign_keys_hold", "ok", 0, "2026-10-17 11:59:00"),
+                invariant("no_import_cycles", "violated", 3, "2026-10-16 09:00:00"),
+                // The errored one is `no_undefined_names` because that
+                // really is the check that reads Python and really is
+                // the one `doctor.rs` calls a project to port.
+                invariant("no_undefined_names", "error", 389, "2026-10-16 09:00:00"),
+                invariant(
+                    "relations_reference_valid_entities",
+                    "violated",
+                    12,
+                    "2026-10-16 09:00:00",
+                ),
+                invariant(
+                    "checkout_roles_are_unambiguous",
+                    "violated",
+                    1,
+                    "2026-10-16 09:00:00",
+                ),
             ],
             reconciliation_counts: ReconciliationCounts {
                 open: 2,
@@ -956,8 +1068,9 @@ mod tests {
         out
     }
 
-    /// The header counts errored and violated separately, and dates the
-    /// pane by its *stalest* check rather than its newest.
+    /// The header counts errored and violated separately, dates the
+    /// pane by its *stalest* check rather than its newest, and counts
+    /// the **roster** rather than the rows.
     #[test]
     fn the_doctor_header_separates_errors_from_violations() {
         let out = lines(&populated(), false);
@@ -966,10 +1079,23 @@ mod tests {
         // hour, so anything past a day renders in days. The reconcile
         // pane's threshold of 168 makes the same arithmetic read very
         // differently — see `the_fleet_pane_splits_deployed_from_never_deployed`.
+        //
+        // The count is `live_check_names().len()` and not the literal
+        // it replaced, and the fixture is what makes that a real
+        // assertion rather than a tautology: five rows against a
+        // fifty-five-name roster, so a renderer that counted the rows
+        // would say 5 here. It said 5 until step 73, which is the
+        // divergence the sweep caught. Computed rather than spelled for
+        // *An anchor with no claim*'s reason — the roster's length is
+        // CPython's, `tests/roster_parity.rs` reads it there, and a
+        // second copy here would be a numeral nothing checks.
         assert_eq!(
             find(&out, "invariants tracked"),
-            "  5 invariants tracked; 3 violated, 1 could not run  \
-             — stalest 1d ago, re-run `templedb doctor entities`"
+            format!(
+                "  {} invariants tracked; 3 violated, 1 could not run  \
+                 — stalest 1d ago, re-run `templedb doctor entities`",
+                live_check_names().len()
+            )
         );
     }
 
@@ -989,7 +1115,7 @@ mod tests {
         // first regardless of when it ran.
         assert_eq!(
             spotlight[0],
-            &"    ! needs_python                                  \
+            &"    ! no_undefined_names                            \
               could not run (see `templedb doctor entities`)  (1d ago)"
         );
         // Its stale 389 issues are never printed: an errored check did
@@ -997,8 +1123,15 @@ mod tests {
         assert!(!out.iter().any(|l| l.contains("389")), "{out:#?}");
         // The fresh `ok` check is absent despite being the newest of
         // the five — which is the whole point of sorting problems
-        // first rather than slicing by recency.
-        assert!(!out.iter().any(|l| l.contains("no_orphans")), "{out:#?}");
+        // first rather than slicing by recency. Named in the spotlight
+        // rather than in the whole pane since step 73: the fixture
+        // records five of fifty-five, so the other fifty appear on the
+        // *never run* line and `foreign_keys_hold` is not among them
+        // only because it is one of the five.
+        assert!(
+            !spotlight.iter().any(|l| l.contains("foreign_keys_hold")),
+            "{doctor:#?}"
+        );
         // Four problems, three shown.
         assert_eq!(
             find(&doctor, "and 1 more"),
@@ -1012,13 +1145,209 @@ mod tests {
     #[test]
     fn a_fresh_check_still_emits_the_muted_escape_pair() {
         let mut facts = empty();
-        facts.invariants = vec![invariant("no_orphans", "ok", 0, "2026-10-17 11:59:00")];
+        facts.invariants = vec![invariant(
+            "foreign_keys_hold",
+            "ok",
+            0,
+            "2026-10-17 11:59:00",
+        )];
         let out = lines(&facts, true);
-        let line = find(&out, "no_orphans");
+        let line = find(&out, "foreign_keys_hold");
         assert!(line.ends_with("OK\x1b[90m\x1b[0m"), "{line:?}");
         // And nothing at all when the paint is off.
-        let plain = find(&lines(&facts, false), "no_orphans");
+        let plain = find(&lines(&facts, false), "foreign_keys_hold");
         assert!(plain.ends_with("OK"), "{plain:?}");
+    }
+
+    /// One `ok` row per roster name, so the caller can take names away
+    /// rather than add them.
+    ///
+    /// Built by iterating [`CHECK_NAMES`] rather than by listing fifty
+    /// five literals, and the distinction between this and the
+    /// *expectations* below is the one *A hand-written key list blinds
+    /// BOTH sides* draws: the roster is pinned by
+    /// `tests/roster_parity.rs` against CPython's own list, so deriving
+    /// the fixture's **inputs** from it is reading the pinned value.
+    /// Deriving an expectation from it as well would be the trap —
+    /// which is why the assertions below spell the formats they check
+    /// and never recompute a count the renderer also computes.
+    fn every_invariant_recorded(ran_at: &str) -> Vec<InvariantResult> {
+        CHECK_NAMES
+            .iter()
+            .map(|n| invariant(n, "ok", 0, ran_at))
+            .collect()
+    }
+
+    /// A roster entry with no recorded result is *tracked and
+    /// unmeasured*, and says so on its own line.
+    ///
+    /// Two fixtures, because the line has a branch: `never_run[:3]`
+    /// with ` …` appended only past three. Python's `retired` line has
+    /// no such ellipsis — see
+    /// `the_retired_line_truncates_silently_and_pythons_never_run_line_does_not`.
+    #[test]
+    fn a_roster_entry_with_no_result_is_on_the_never_run_line() {
+        let mut facts = empty();
+
+        // Exactly one missing: the count is 1 and there is no ellipsis,
+        // which is the `len(never_run) > 3` branch not taken.
+        let all = every_invariant_recorded("2026-10-17 11:59:00");
+        facts.invariants = all[1..].to_vec();
+        let out = lines(&facts, false);
+        assert_eq!(
+            find(&out, "never run"),
+            format!("  1 never run: {}", CHECK_NAMES[0])
+        );
+
+        // Four missing, so three are named and the fourth is an
+        // ellipsis. The four are chosen by *sorting* and not by
+        // fixture order, because Python's is `sorted(live - recorded)`
+        // — so the names on the line are the alphabetically first
+        // three of the four, whatever order they were dropped in.
+        let mut dropped: Vec<&str> = vec![
+            "wal_within_size_budget",
+            "foreign_keys_hold",
+            "active_files_have_current_content",
+            "no_import_cycles",
+        ];
+        facts.invariants = all
+            .iter()
+            .filter(|c| !dropped.contains(&c.check_name.as_str()))
+            .cloned()
+            .collect();
+        dropped.sort_unstable();
+        let out = lines(&facts, false);
+        assert_eq!(
+            find(&out, "never run"),
+            format!("  4 never run: {} …", dropped[..3].join(", "))
+        );
+        // The dropped name that sorts last is *not* on the line, which
+        // is the half of `[:3]` an "and the rest are elided" assertion
+        // would miss.
+        assert!(!out.iter().any(|l| l.contains(dropped[3])), "{out:#?}");
+    }
+
+    /// A recorded check that is not on the roster is **named** rather
+    /// than hidden, and is not counted among the invariants.
+    ///
+    /// This is the pane divergence step 73 closed. `symbol_refs_are_
+    /// authority_disjoint` is the real retired name and the reason it
+    /// is used here rather than an invented one: it is what the live
+    /// database held when this was written, and the sweep row that
+    /// caught the divergence printed it.
+    #[test]
+    fn a_recorded_check_off_the_roster_is_retired_and_not_counted() {
+        let mut facts = empty();
+        let mut rows = every_invariant_recorded("2026-10-17 11:59:00");
+        // Stalest in the fixture by a day, which is the second half of
+        // the divergence: Python's `oldest` is a `min` over the
+        // *filtered* list, so a retired row cannot date the pane.
+        rows.push(invariant(
+            "symbol_refs_are_authority_disjoint",
+            "ok",
+            0,
+            "2026-10-16 09:00:00",
+        ));
+        facts.invariants = rows;
+        let out = lines(&facts, false);
+
+        assert_eq!(
+            find(&out, "retired"),
+            "  1 retired check(s) still in invariant_checks: \
+             symbol_refs_are_authority_disjoint"
+        );
+        // Counted out of the roster line: 56 rows, and the count is the
+        // roster's.
+        assert_eq!(
+            find(&out, "invariants tracked"),
+            format!(
+                "  {} invariants tracked; 0 violated",
+                live_check_names().len()
+            )
+        );
+        // And out of the staleness note, which is the number that moved
+        // *with* the count in the sweep row. No note at all here: every
+        // roster check is a minute old, so `oldest` is fresh and the
+        // whole suffix is the empty string.
+        assert!(
+            !out.iter().any(|l| l.contains("stalest")),
+            "a retired row dated the pane: {out:#?}"
+        );
+        // Nor is it in the spotlight, which iterates the filtered list.
+        assert!(
+            !out.iter()
+                .any(|l| l.starts_with("    ✓ symbol_refs_are_authority_disjoint")),
+            "{out:#?}"
+        );
+    }
+
+    /// The retired line truncates at three **silently** and the
+    /// never-run line does not, which is Python's asymmetry and not a
+    /// choice this port made.
+    #[test]
+    fn the_retired_line_truncates_silently_and_pythons_never_run_line_does_not() {
+        let mut facts = empty();
+        let mut rows = every_invariant_recorded("2026-10-17 11:59:00");
+        // Four ghosts, in an order that is not alphabetical: `retired`
+        // keeps the *row* order, because Python's comprehension is over
+        // `recorded` and `recorded` is ordered by `ran_at`. Only
+        // `never_run` sorts.
+        for ghost in [
+            "zz_retired_d",
+            "aa_retired_a",
+            "mm_retired_c",
+            "bb_retired_b",
+        ] {
+            rows.push(invariant(ghost, "ok", 0, "2026-10-17 11:59:00"));
+        }
+        facts.invariants = rows;
+        let out = lines(&facts, false);
+        assert_eq!(
+            find(&out, "retired"),
+            "  4 retired check(s) still in invariant_checks: \
+             zz_retired_d, aa_retired_a, mm_retired_c"
+        );
+        // No ` …`, and `bb_retired_b` is simply gone. The sentence that
+        // makes this a reproduction rather than a bug: the never-run
+        // line one branch up appends ` …` past three and this one does
+        // not, in the same `if` chain, in the same function, upstream.
+        assert!(!find(&out, "retired").ends_with('…'), "{out:#?}");
+        assert!(!out.iter().any(|l| l.contains("bb_retired_b")), "{out:#?}");
+    }
+
+    /// Rows for retired checks **only** print `(no doctor runs …)`, and
+    /// print neither the retired line nor the never-run one.
+    ///
+    /// The reachable consequence of Python testing `if not checks`
+    /// rather than `if not recorded`, with both extra lines inside the
+    /// `else`. Before step 73 the port tested the rows, so this
+    /// database rendered a header and a spotlight for checks that no
+    /// longer exist.
+    #[test]
+    fn a_database_of_only_retired_rows_reports_no_doctor_runs() {
+        let mut facts = empty();
+        facts.invariants = vec![invariant(
+            "symbol_refs_are_authority_disjoint",
+            "violated",
+            7,
+            "2026-10-16 09:00:00",
+        )];
+        let doctor = pane(&lines(&facts, false), "── Doctor invariants");
+        assert_eq!(
+            doctor,
+            vec![
+                "── Doctor invariants (latest results) ──".to_string(),
+                "  (no doctor runs — try `templedb doctor entities`)".to_string(),
+                // The next pane's leading blank, which `pane` hands
+                // back because it stops at the next *header*. Asserted
+                // rather than filtered out: this test's claim is that
+                // the pane holds two lines and nothing else, and a
+                // version that dropped empties would pass while an
+                // extra blank crept in.
+                String::new(),
+            ],
+            "the retired or never-run line escaped Python's `else`"
+        );
     }
 
     /// `stale or rows`: once anything is stale the listing is replaced,

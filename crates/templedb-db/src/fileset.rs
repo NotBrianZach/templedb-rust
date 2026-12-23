@@ -244,7 +244,14 @@ impl<'a> Content<'a> {
 }
 
 /// sha256 of `bytes`, lowercase hex.
-fn hash_bytes(bytes: &[u8]) -> String {
+///
+/// `pub(crate)` since step 41, for `content.rs`. Shared rather than
+/// copied, which is the opposite call from `tree.rs`'s own
+/// `hash_bytes`: that one is an input to a digest whose format
+/// `tree.rs` defines, and this one is the *identity* of a
+/// `content_blobs` row. `content.rs` computes the second thing, so it
+/// must be unable to drift from this.
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     // Hex by hand rather than `{:x}` on the output: sha2 0.11 returns a
@@ -364,6 +371,100 @@ pub fn mojibake_runs(text: &str) -> Vec<String> {
     out
 }
 
+/// Python's `repr()` of one run from [`mojibake_runs`].
+///
+/// Every message that reports a mojibake run shows the decoded
+/// characters through `repr`, in both implementations and in both
+/// commands — `file set`'s refusal and `commit`'s. So this is the
+/// rendering those messages are made of, and it is a function rather
+/// than a `{:?}` because **`{:?}` is not `repr`**:
+///
+/// ```text
+/// character   Python repr   Rust {:?}
+/// é           'é'           "é"
+/// U+00A0      '\xa0'        "\u{a0}"
+/// U+2028      ' '      "\u{2028}"
+/// ```
+///
+/// Found 2026-11-26 by running the real `templedb commit` against a
+/// generated database and byte-diffing its stdout, which is the first
+/// time any message carrying this rendering had been compared with
+/// upstream's: `file set`'s stdout is a write's and has never been
+/// diffable. `fileset.rs` and `conflict.rs` both used `{:?}` until that
+/// run. See the README.
+///
+/// # What the inputs can be, which is what makes this tractable
+///
+/// A full `repr` would need Python's quote-selection rule and its
+/// escaping of `\\`, `'`, `\n`, `\r` and `\t`. None of that is
+/// reachable here, and the reason is [`mojibake_runs`]' regex rather
+/// than an assumption: each match is one 2-, 3- or 4-character Latin-1
+/// run that decoded as UTF-8, so every run is exactly **one code point,
+/// at or above U+0080**. So the quote is always `'`, the string never
+/// contains the quote or a backslash, and the only question left is
+/// whether the one character needs escaping.
+///
+/// # `isprintable`, which is a Unicode category question
+///
+/// CPython escapes a character iff `str.isprintable()` is false, which
+/// its documentation defines as the categories "Other" or "Separator"
+/// excepting ASCII space — `Cc`, `Cf`, `Cs`, `Co`, `Cn`, `Zs`, `Zl`,
+/// `Zp`. The space exception cannot apply to a run, which is at or
+/// above U+0080.
+///
+/// The categories come from the `regex` crate's Unicode tables, which
+/// this crate already carries for `classify.rs`. **Those tables and
+/// CPython's are not the same copy** — CPython 3.13.15 reports UCD
+/// 15.1.0 — so the agreement is measured rather than assumed, over
+/// every code point the function can be handed. See
+/// `tree_parity.rs`'s `PY_REPR` oracle; the one disagreement it is
+/// built to find is a code point whose category moved between the two
+/// tables' Unicode versions.
+///
+/// The escape widths are Python's: `\xNN` below U+0100, `\uNNNN` below
+/// U+10000, `\UNNNNNNNN` above, all lowercase hex.
+pub fn mojibake_repr(run: &str) -> String {
+    let needs_escape = |c: char| -> bool {
+        // `\p{C}` and `\p{Z}` rather than the eight two-letter
+        // categories spelled out, and not for brevity: the `regex`
+        // crate rejects `\p{Cn}` with "Unicode property value not
+        // found", because unassigned is the *absence* of an assignment
+        // rather than a listed value. The group forms include it, which
+        // is what makes them the right spelling here and not merely the
+        // shorter one — CPython's rule is "category begins with C or Z"
+        // and these are exactly those two groups.
+        //
+        // The ASCII space is Python's one exception and is excluded
+        // explicitly. It is unreachable from `mojibake_runs`, whose
+        // output is at or above U+0080; spelled out anyway because the
+        // exception belongs to the rule rather than to the caller.
+        static NONPRINTABLE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        if c == ' ' {
+            return false;
+        }
+        NONPRINTABLE
+            .get_or_init(|| regex::Regex::new(r"^[\p{C}\p{Z}]$").expect("a literal category class"))
+            .is_match(c.encode_utf8(&mut [0u8; 4]))
+    };
+    let mut out = String::from("'");
+    for c in run.chars() {
+        if !needs_escape(c) {
+            out.push(c);
+            continue;
+        }
+        let n = c as u32;
+        if n < 0x100 {
+            out.push_str(&format!("\\x{n:02x}"));
+        } else if n < 0x10000 {
+            out.push_str(&format!("\\u{n:04x}"));
+        } else {
+            out.push_str(&format!("\\U{n:08x}"));
+        }
+    }
+    out.push('\'');
+    out
+}
+
 /// Refuse content that *newly* looks double-encoded.
 ///
 /// The test is whether this write **increases** the count, not whether
@@ -392,7 +493,7 @@ pub fn check_mojibake(content: &str, previous: Option<&str>) -> Result<()> {
     let sample: Vec<String> = sample
         .into_iter()
         .take(8)
-        .map(|s| format!("{s:?}"))
+        .map(|s| mojibake_repr(s))
         .collect();
     Err(anyhow::Error::new(crate::Coded::refused(format!(
         "content looks like double-encoded UTF-8 ({added} new sequence{}; \
@@ -533,16 +634,50 @@ pub fn verify_current(
 pub fn resolve_project_exact(tx: &mut postgres::Transaction<'_>, slug: &str) -> Result<i64> {
     match tx.query_opt("SELECT id FROM projects WHERE slug = $1", &[&slug])? {
         Some(row) => Ok(row.get(0)),
-        // Names no command, as of 2026-11-17: `intent create` resolves
-        // through here too, and a refusal from one command that
-        // explains itself by naming another is worse than a generic
-        // one. "A write" is the scope the rule actually has.
-        None => bail!(
-            "no project with slug {slug:?} in the write target.\n\
-             A write takes an exact slug, not a fuzzy name — unlike every \
-             read command — because a mis-resolved write overwrites a file."
-        ),
+        None => Err(no_such_project(slug)),
     }
+}
+
+/// The same answer as [`resolve_project_exact`], read through a
+/// [`Store`](crate::Store) rather than through a transaction.
+///
+/// `commit <slug> <dir>` needs the project id *before* the transaction
+/// exists: upstream's `with self.vcs_repo.transaction():` is the seam,
+/// and everything above it — the scan, the mojibake baselines, the
+/// conflict detector — is a read. So the CLI opens a read-only handle
+/// on `TEMPLEDB_WRITE_URL` and resolves through this.
+///
+/// Two spellings of one query, which is a drift risk this crate
+/// normally refuses (`store.rs` argues it at length). It is accepted
+/// here because the alternative is worse in the direction that matters:
+/// `postgres::Transaction` cannot be handed back through `&dyn Store`,
+/// so a single spelling would mean resolving the slug through the read
+/// `Store` and writing through the transaction — which is the exact
+/// mistake [`resolve_project_exact`]'s own comment exists to prevent.
+/// The refusal text is shared rather than copied, so the two cannot
+/// disagree about the contract even if the SQL is written twice.
+pub fn project_id_exact(store: &dyn crate::Store, slug: &str) -> Result<i64> {
+    match store.query_opt(
+        "SELECT id FROM projects WHERE slug = ?1",
+        &[crate::Value::from(slug)],
+    )? {
+        Some(row) => row.get_i64(0),
+        None => Err(no_such_project(slug)),
+    }
+}
+
+/// The refusal both exact resolvers give.
+///
+/// Names no command, as of 2026-11-17: `intent create` resolves through
+/// here too, and a refusal from one command that explains itself by
+/// naming another is worse than a generic one. "A write" is the scope
+/// the rule actually has.
+fn no_such_project(slug: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "no project with slug {slug:?} in the write target.\n\
+         A write takes an exact slug, not a fuzzy name — unlike every \
+         read command — because a mis-resolved write overwrites a file."
+    )
 }
 
 /// What a caller may vary about a write.
@@ -904,17 +1039,41 @@ fn auto_stage(
 /// `hash` and `size_bytes` are parameters rather than recomputed from
 /// `content`, because both call sites already have them and hashing a
 /// blob twice to tidy a signature is the wrong trade.
+///
+/// # `created_at`, which arrived with a reader rather than with a writer
+///
+/// `now` is a parameter as of 2026-11-23, and the reason it was not one
+/// before is that the column was not in the subset: this statement had
+/// named five columns since the first write, and the live table's
+/// `created_at TEXT NOT NULL DEFAULT (datetime('now'))` was simply out
+/// of reach. The blob-age discriminator in `scan.rs` reads it, so the
+/// subset grew — and the moment it did, a NOT NULL column with no
+/// default made this insert fail. A *read* is what forced a writer to
+/// start supplying a value.
+///
+/// Supplied from the injected clock, which is `file_types.created_at`'s
+/// precedent from `file retype --apply` and
+/// `edit_intents.created_at`'s from `intent create`. Same value as
+/// Python's by construction. What differs is that Python's two
+/// statements each evaluate `datetime('now')` independently, so a
+/// `file set` that crosses a second boundary between them records two
+/// different timestamps for one write; this records one. Narrower, not
+/// merely different, and it is the clock seam's whole point — a
+/// timestamp equal by construction is one a state diff does not have to
+/// exclude.
 pub(crate) fn store_blob(
     tx: &mut postgres::Transaction<'_>,
     content: Content<'_>,
     hash: &str,
     size_bytes: i64,
+    now: &str,
 ) -> Result<()> {
     let stored = content.text().map(pgtext::escape);
     tx.execute(
         "INSERT INTO content_blobs
-             (hash_sha256, content_text, content_blob, content_type, file_size_bytes)
-         VALUES ($1, $2, $3, $4, $5)
+             (hash_sha256, content_text, content_blob, content_type,
+              file_size_bytes, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (hash_sha256) DO NOTHING",
         &[
             &hash,
@@ -931,6 +1090,7 @@ pub(crate) fn store_blob(
                 Content::Binary(_) => "binary_asset",
             },
             &size_bytes,
+            &now,
         ],
     )
     .context("storing a content blob")?;
@@ -983,7 +1143,15 @@ pub fn set_file<'a>(
     let size_bytes = content.size_bytes();
     let lines = content.line_count();
 
-    store_blob(tx, content, &hash, size_bytes)?;
+    // Hoisted above the blob insert on 2026-11-23, because
+    // `content_blobs.created_at` joined the subset and now needs a
+    // value. One timestamp serves the whole write, where Python's two
+    // statements each reach for `datetime('now')` and so can straddle a
+    // second boundary; see `store_blob` for why that is the narrower
+    // behaviour rather than merely a different one.
+    let now = clock.now_timestamp();
+
+    store_blob(tx, content, &hash, size_bytes, &now)?;
 
     let existing = tx.query_opt(
         "SELECT id, status FROM project_files WHERE project_id = $1 AND file_path = $2",
@@ -1032,8 +1200,8 @@ pub fn set_file<'a>(
     // becomes the injected clock: the whole point of the clock seam is
     // that a write's timestamps are equal by construction rather than
     // excluded from a state diff, and excluding them would hide the
-    // columns most likely to be wrong.
-    let now = clock.now_timestamp();
+    // columns most likely to be wrong. `now` is bound above the blob
+    // insert rather than here, because that statement needs it too.
     tx.execute(
         "INSERT INTO file_contents
              (file_id, content_hash, file_size_bytes, line_count, is_current, updated_at)

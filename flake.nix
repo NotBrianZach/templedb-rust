@@ -77,19 +77,23 @@
             runHook preCheck
             cargo fmt --all --check
             cargo test --workspace
-            # Two of the three CPython oracles, named one at a time
+            # Two of the four CPython oracles, named one at a time
             # rather than as a bare `--ignored` over every target. The
-            # third, `classify_parity`, is deliberately NOT here and
-            # cannot be: it imports `importer.scanner` out of the
-            # installed `templedb` package, through the PYTHONPATH that
-            # package's own launcher exports, and no sandbox has either.
+            # other two, `classify_parity` and `tree_parity`, are
+            # deliberately NOT here and cannot be: both import out of
+            # the installed `templedb` package, through the PYTHONPATH
+            # that package's own launcher exports, and no sandbox has
+            # either. `tree_parity` also reads 224 live trees under
+            # `~/.config/templedb`, which a sandbox has even less of.
             # These two need only the standard library.
             #
             # That is also why the list is explicit. A `cargo test
-            # --workspace -- --ignored` would pick the third one up as
-            # soon as it existed and fail the flake, and the failure
+            # --workspace -- --ignored` would pick the others up as
+            # soon as they existed and fail the flake, and the failure
             # would read as a broken check rather than as a missing
-            # dependency. `just oracle` runs all three.
+            # dependency. It has now happened twice, which is the
+            # argument for the explicit list rather than a hypothetical
+            # about it. `just oracle` runs all four.
             ( cd crates/templedb-db \
                 && cargo test --test difflib_parity -- --ignored \
                 && cargo test --test clock_parity -- --ignored )

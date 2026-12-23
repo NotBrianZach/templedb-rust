@@ -6,6 +6,11 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# `checkouts::is_writable` needs `access(2)` and `std::fs` has no
+# equivalent — see that function for the measurement showing the mode-bit
+# shortcut is wrong. A declaration rather than a dependency: the lock
+# already carried `libc` and `templedb-cli` already names it.
+libc.workspace = true
 postgres.workspace = true
 # `classify.rs` is `importer.scanner`'s 179-entry pattern table, which
 # `file retype` consults once per active row. See the workspace manifest

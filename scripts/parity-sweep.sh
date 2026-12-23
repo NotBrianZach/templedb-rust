@@ -233,6 +233,25 @@ INVOCATIONS=(
     # not exist. Python gives neither of them a 2.
     "source revisions no-such-project-ever CHANGELOG.md"
     "vcs show templedb no-such-commit-ever --no-diff"
+    # `admin checkout-gc --dry-run`, 2026-11-30, and the first *write*
+    # command in this sweep: its preview form mutates nothing, so it is
+    # a read. Without --dry-run it is unsweepable for every other
+    # write's reason.
+    #
+    # It reads three trees, so it is one of the rows the tree fence
+    # covers -- a file touched between the two invocations is a false
+    # difference here, not a bug.
+    #
+    # It was byte-identical when it landed and it is in EXPECTED as of
+    # 2026-12-01, which is a correction rather than a regression: the
+    # output embeds `has_work[:3]`, a list Python leaves unordered and
+    # this port sorts, and that divergence was already documented and
+    # measured in `edittree.rs` when this row was added. Byte-identity
+    # on 2026-11-30 was therefore a property of the live trees holding
+    # at most three such files that day, not of the port. On 2026-12-01
+    # one tree held six and the row failed. A row must not depend on a
+    # window in the data; the divergence goes in EXPECTED.
+    "admin checkout-gc --dry-run"
     # `doctor history`, all four of its shapes. The default limit
     # matters on its own: 30 rows cuts *inside* the tied second a full
     # `doctor entities` pass leaves behind (~44 rows share a
@@ -329,6 +348,32 @@ INVOCATIONS=(
     # stderr and exit 1, which both forms share.
     "vcs diff cathedraldb --staged"
     "vcs diff cathedraldb"
+    # `--session`, ported 2026-12-04 by step 60. Four fixed rows; the
+    # fifth, which needs a *live* id, is discovered below for the
+    # reason written there.
+    #
+    # Each of these four is empty on stdout and non-zero, which is the
+    # whole of what makes them fixed: none of them depends on a row.
+    #
+    #   1  a name matching no live session. The strict resolution --
+    #      refuse rather than open one -- and the one row that pins it
+    #      against Python rather than against this port's own rule.
+    #   2  `--session` with no `--staged` and no FILE. The position of
+    #      upstream's check is what this catches: it sits between the
+    #      `--staged` dispatch and the working-set form, so moving it
+    #      one line later would make this row print a whole working
+    #      diff and ignore the flag.
+    #   3  the same with a file named, which is the other side of that
+    #      check and the shape a reader would write first.
+    #   4  no active and no default branch, WITH a bad `--session`.
+    #      Upstream reads the branch before it resolves the session, so
+    #      the answer is the branch -- and a port that resolved first
+    #      would report the session instead and still exit 1. The one
+    #      row that compares the order of two refusals.
+    "vcs diff templedb --staged --no-color --session no-such-session-ever"
+    "vcs diff templedb --no-color --session 1"
+    "vcs diff templedb README.md --no-color --session 1"
+    "vcs diff cathedraldb --staged --session no-such-session-ever"
     # `file retype`, ported 2026-11-19. The dry form is the default, so
     # this is the one command in the `file` family whose interesting
     # behaviour is a READ with a diffable stdout -- every other write
@@ -382,6 +427,23 @@ EXPECTED=(
     "project list"
     # Python's query has no ORDER BY; this sorts. See the README.
     "entity explore"
+    # Added 2026-12-01. The tracked-file query has no ORDER BY and this
+    # port adds `ORDER BY pf.file_path`; the preview prints
+    # `has_work[:3]`, `untracked[:3]`, `deleted_debris[:3]` and
+    # `rescuable[:5]`, so the sort decides *which* entries show. Already
+    # documented and measured in `edittree.rs` -- 395 of 771 list-order
+    # checks over the 257-pair corpus came back out of path order.
+    #
+    # The cost is stated rather than hidden: `is_expected` tolerates the
+    # WHOLE row, so every line of this preview that does still agree
+    # stops being compared by it. That is a real loss against
+    # 2026-11-30, when the whole output was checked. Only the four
+    # truncated samples diverge. What keeps it from being silent is that
+    # the row stays in INVOCATIONS, so if the divergence ever closes the
+    # sweep reports it as a surprise -- `entity search`'s mechanism. A
+    # line-level comparison that tolerated only the truncated samples
+    # would be strictly better and is not written.
+    "admin checkout-gc --dry-run"
     # Substring not stemmed, and a different layout.
     "search content"
     # This port has an `id DESC` tie-break on `created_at` and Python
@@ -419,6 +481,25 @@ EXPECTED=(
     # fixed upstream; this is the copy still live, and the row stays
     # here so that it converging is a surprise rather than a silence.
     "search files get_"
+    # `vcs diff qa-runner --staged` and `vcs diff templedb --staged`
+    # were here from 2026-12-03 to 2026-12-04 and are GONE, which is
+    # the cheap case this list's `--staged` note one stage down
+    # describes. They were the only entries ever added here for a LAG
+    # rather than a divergence: Python commit C5810C28B8903AC4 rewrote
+    # `_diff_staged` in three ways and the port had not followed. Step
+    # 60 followed it, so the rows compare again -- the 166 lines of
+    # `qa-runner` that agreed all along included.
+    #
+    # Worth one more sentence than "it closed", because the way it
+    # closed is a finding. By the time the port caught up the live
+    # database could no longer tell the fix from the bug: both
+    # remaining staged rows carry a NULL `content_hash`, which
+    # `staged_hash or current_hash` resolves to exactly the hash the
+    # unfixed code read. So these two rows agreeing is NOT evidence
+    # about the subject of the step that closed them -- the sharp row
+    # was committed and is gone. That evidence is in
+    # `crates/templedb-cli/tests/staged_parity.rs`, on generated
+    # databases, and `just staged-oracle` is what runs it.
 )
 
 # Pin both implementations to the same live VCS session.
@@ -481,6 +562,26 @@ fi
 
 if [[ -n ${TEMPLEDB_SESSION_ID:-} ]]; then
     export TEMPLEDB_SESSION_ID
+    # `vcs diff --session <live id>`, step 60. Discovered rather than
+    # written down for the reason the pin itself is: an id in this file
+    # names a session that will have ended, and `--session` on an ended
+    # session takes the *refusal* branch -- which is covered by a fixed
+    # row below, so a stale id here would silently stop covering the
+    # branch it was added for while still passing.
+    #
+    # Which branch it covers depends on whether the pinned session owns
+    # staged rows in the project, and BOTH readings are comparable, so
+    # this row is diffable either way: it is the scoped diff when it
+    # owns some and the `No staged changes for session <x> (id <n>)`
+    # pair when it does not. Measured 2026-12-04: no live session owns
+    # staged work anywhere -- the only staging owner in the table is
+    # session 1, `legacy-backfill`, which ended on 2026-08-20 -- so
+    # today it is the empty branch. That is also why the branch cannot
+    # be pinned from the other direction and why the generated-database
+    # oracle exists; see `just staged-oracle`.
+    INVOCATIONS+=(
+        "vcs diff qa-runner --staged --no-color --session $TEMPLEDB_SESSION_ID"
+    )
     if [[ -n $owns_project ]]; then
         # The union's right half, on a project the pinned session owns
         # commits in. Three rows, so the published view and the no-op
@@ -597,6 +698,10 @@ FLAG_COMMANDS=(
     # stage would report zero divergences rather than a permanent one.
     "file where p f"
     "file set p f"
+    # `admin checkout-gc`, 2026-11-30. The flag surface IS compared:
+    # the dry-run form is a read, so unlike the other writes this
+    # command needs no allow-list entry at all.
+    "admin checkout-gc"
     # `file rm`, 2026-11-18, and the fourth write this stage can see.
     # Neither side has a flag beyond `-h`/`--help`, which is the claim
     # worth pinning rather than a triviality: the obvious thing to give
@@ -693,6 +798,33 @@ FLAG_COMMANDS=(
     # for once it is not a divergence -- `retype` is a read, so the
     # project is fuzzy on both sides.
     "file retype"
+    # `commit <slug> <dir>`, 2026-12-02, and the sixth write this stage
+    # can see. Eight flags on each side -- `-m`/`--message`,
+    # `-F`/`--message-file`, `--force`, `--strategy`,
+    # `--allow-revert-intents`, `--allow-mass-delete`,
+    # `--allow-mojibake` and `--allow-conflicts` -- all ported, none
+    # invented, so no allow-list entry. Seven until step 64 closed the
+    # entry this command briefly had below. The one that took a
+    # decision is the flag NOT here: a
+    # `--session`, which this port's *resolve never, accept always* rule
+    # would justify and which Python's parser does not have.
+    # `TEMPLEDB_SESSION_ID` is the way in instead. Same call `file rm`
+    # and `file where` made, and the reason is this line: a port-only
+    # flag is a permanent FLAGS_EXPECTED entry bought for convenience.
+    #
+    # Compared against the TOP-LEVEL parser, which is narrower than
+    # `project commit`'s: upstream declares this command in three
+    # places and only `project commit` carries the nine metadata
+    # options. So agreement here is agreement with the registration
+    # `templedb commit` actually uses, and `--intent` / `--type` /
+    # `--scope` / `--breaking` / `--impact` / `--ai-assisted` /
+    # `--ai-tool` / `--confidence` / `--tags` / `--interactive` are
+    # absent on both sides rather than exempted on one.
+    #
+    # Blind spot 3 as usual, and here it is not a divergence: the
+    # positional slug is exact on both sides, because `commit()` calls
+    # `get_by_slug` and fuzzy-matches nowhere.
+    "commit p d"
 )
 
 # This stage compares the INTERSECTION, and the headline number
@@ -803,32 +935,61 @@ FLAGS_EXPECTED=(
     # would have nothing to switch. See the README's *The rebase this
     # port does not do*.
     "file set p f|--no-rebase"
-    # `file retype --apply` is the write half, and it is ABSENT from
-    # this port's parser rather than accepted and ignored. The two
-    # readings in this list point opposite ways and the shape of the
-    # flag decides which applies:
+    # `file retype|--apply` was here from 2026-11-19 until later the
+    # same day, and it LEFT rather than being argued for a second time.
+    # That is what this list is for: the entry said "this entry should
+    # leave the list when that lands", the subset grew the three
+    # `file_types` columns the create arm needs, the write landed, and
+    # the exemption went with it. 31 of 31 commands now agree on flags
+    # with one fewer permanent exception rather than the same number
+    # and a footnote.
     #
-    #   - `search content --no-fts` is accepted-and-ignored territory:
-    #     a flag switching OFF behaviour the port does not have.
-    #     Listed above as absent, on the grounds that accepting it
-    #     would promise different matching and deliver none.
-    #   - `intent apply --no-rebase` is accepted: it promises a
-    #     refusal this port delivers unconditionally.
+    # Worth recording because the opposite has been this list's normal
+    # failure mode: `--staged` was exempted for a reason that was never
+    # true, and the exemption is what made the divergence invisible for
+    # three weeks. An entry that closes is the cheap case.
     #
-    # `--apply` is neither. It switches ON the only behaviour that
-    # writes, so accepting it would mean `file retype --apply` exiting
-    # 0 having written nothing -- a silent divergence, which is the one
-    # outcome this project treats as a defect. Refused at the parser,
-    # exits 2, loud.
+    # And here is `--staged` again, one flag over, arriving from the
+    # same direction `--no-rebase` did: Python grew `vcs diff
+    # --session` in commit C5810C28B8903AC4 on 2026-12-03 and this
+    # stage is what reported it, within hours, on a command no step
+    # that morning had touched. That is the whole argument for a flag
+    # stage that enumerates rather than samples.
     #
-    # The blocker is the create arm and not the update:
-    # `file_types.category` is `TEXT NOT NULL` with no default and this
-    # port mirrors that table at two of five columns, so Python's
-    # `INSERT (type_name, 'uncategorized', 'Auto-registered by file
-    # retype')` needs the subset to grow. See the README's *Known gaps*
-    # for the two-part fix. This entry should leave the list when that
-    # lands.
-    "file retype|--apply"
+    # `vcs diff p f|--session` was that entry and it is gone: step 60
+    # ported the flag, its strict resolution and the three output
+    # branches behind it on 2026-12-04, the day after this stage
+    # reported it. One day in the list, which is the shortest an entry
+    # here has lasted and the behaviour this stage is for.
+    #
+    # And a third arrival from upstream, reported by this stage on
+    # 2026-12-05 while step 63 was porting `get_status`'s fifth list:
+    # `commit.py` grew a refusal on working-state rows holding
+    # conflict-marker text, with `--allow-conflicts` as the bypass.
+    # `commit p d|--allow-conflicts` was the entry and it is **gone** --
+    # step 64 ported the refusal and the flag together on 2026-12-07,
+    # two days in the list. The entry's own text said it would leave
+    # when the refusal landed, and the reason it gave for not porting
+    # the flag alone is the reason both halves had to land in one step:
+    # a flag that promises to permit something already permitted is
+    # worse than either half missing.
+    #
+    # Three entries have now closed this way -- `file retype|--apply`,
+    # `vcs diff p f|--session` and this one -- against one that was
+    # exempted for a reason that was never true. The flag stage's value
+    # is in both directions: it reports an arrival within hours, and the
+    # closing entry is the record that the arrival was answered rather
+    # than absorbed.
+    #
+    # Live exposure was 0 and measured both times: no `vcs_working_state`
+    # row in the live file holds `state = 'conflict'`, and the column has
+    # never held the value, so no sweep row above could reach the
+    # divergence either -- before the port or after it. This stage caught
+    # it because it enumerates flags instead of exercising behaviour, the
+    # same property that caught `--session` on a command nobody had
+    # touched; and `tree_parity.rs`'s two `conflict-gate-*` arms are what
+    # check the behaviour, on a generated database, because nothing here
+    # can.
 )
 
 # `project list`'s filters, compared by which projects they select.
@@ -913,6 +1074,28 @@ project_filter_parity() {
 # and both mention other flags in their descriptions. Python's
 # `-i, --ignore-case  Case insensitive (only with --no-fts)` is exactly
 # the line that a naive grep for `--[a-z]*` gets wrong.
+#
+# A token has to be a WHOLE option name, anchored at both ends, and
+# that is the second instance of the same class rather than tidiness.
+# `commit` found it, 2026-12-02: argparse wraps a long description, and
+# `-m`'s body here is "A body must come from -F; see resolve_message for
+# why that is enforced rather than advised." The continuation line
+# begins `-F;`, which starts with whitespace and a dash like an option
+# line does, so the unanchored pattern harvested `-F;` as a flag Python
+# has and this port does not. A permanent, false divergence on the row's
+# first run.
+#
+# Indentation cannot be the discriminator — `sweep_coverage.rs` uses it
+# for subcommands, where it works. clap renders a long-only option as
+# `      --force`, six spaces, aligning it under the short column, so
+# "exactly two spaces" would drop every flag with no short form. The
+# token's own shape is what separates the two cases.
+#
+# Measured over all 33 rows on both sides before the change: the
+# anchored pattern alters exactly one token, the phantom `-F;`, and
+# nothing else on either side. An allow-list entry was the alternative
+# and would have been a lie — `-F` is ported, so the pair would have
+# documented a divergence that does not exist.
 parse_flags() {
     awk '
         tolower($0) ~ /^ *(options|flags):/ { f = 1; next }
@@ -926,7 +1109,7 @@ parse_flags() {
             gsub(/[A-Z_][A-Z_]+/, "", line) # argparse metavars
             n = split(line, parts, /[ ,]+/)
             for (i = 1; i <= n; i++)
-                if (parts[i] ~ /^--?[a-zA-Z]/) print parts[i]
+                if (parts[i] ~ /^--?[a-zA-Z][a-zA-Z0-9-]*$/) print parts[i]
         }' | sort -u
 }
 

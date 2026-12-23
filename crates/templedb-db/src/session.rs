@@ -277,6 +277,109 @@ fn lookup(store: &dyn Store, origin: Origin, id: i64) -> Result<Option<SessionId
     }
 }
 
+/// `--session <id|name>` as a command-line argument, resolved strictly.
+///
+/// Python's `VcsCommands._resolve_session_strict`, which `vcs diff
+/// --staged` grew on 2026-12-03 and is so far its only caller. Distinct
+/// from [`resolve`] in two ways that both matter:
+///
+/// * **It takes a name as well as an id.** `resolve` reads
+///   `TEMPLEDB_SESSION_ID` and the `--session` of the *write* commands,
+///   both of which are numeric by contract; this takes whatever the
+///   caller typed. A value of all ASCII digits is an id and anything
+///   else is a name, which is Python's branch and not a guess.
+/// * **It cannot return `None`.** `resolve` answers "no session was
+///   named", because for its callers that is a legitimate state. Here
+///   the caller named one, so the only two answers are a live id and a
+///   refusal — this port's *resolve never, accept always* rule, and
+///   Python's too: the docstring says "never creating one" and the
+///   reason it gives is that a typo would otherwise open a junk session
+///   and then report "No staged changes" about a session a millisecond
+///   old.
+///
+/// An **empty** value is not this function's business and never reaches
+/// it. Python tests `if session_filter`, so `--session ''` is *absent*
+/// rather than a name that matches nothing; the CLI applies that
+/// truthiness before calling, the same way the renderers do.
+///
+/// # One deliberate divergence: which strings are ids
+///
+/// Python branches on `value.isdigit()` and then calls `int(value)`,
+/// and those two are **not the same set**. `str.isdigit()` accepts any
+/// character with a Unicode digit property; `int()` accepts only
+/// decimal ones. Measured 2026-12-04 through the shipping `templedb`
+/// against a generated database:
+///
+/// | `--session` | Python | this port |
+/// |---|---|---|
+/// | `7` | id 7 | id 7 |
+/// | `٧` (U+0667, Nd) | **id 7**, header `(session ٧, id 7)` | refused as a name |
+/// | `²` (U+00B2, digit not decimal) | **crashes**: `Error: invalid literal for int() with base 10: '²'` | refused as a name |
+///
+/// The middle row is a stdout divergence and is stated rather than
+/// hidden. Reproducing it needs the Unicode decimal *value* of an
+/// arbitrary `Nd` code point, which `std` does not expose —
+/// `char::to_digit` handles ASCII and the Latin letters and nothing
+/// else — so faithfulness here costs a 60-block table for a form no
+/// caller has. Live exposure is zero in both directions: no live
+/// session's `name` is a non-ASCII numeral, so the name branch finds
+/// nothing and the refusal is the whole answer.
+///
+/// The third row is an upstream bug this port declines to copy, and the
+/// *contract* still agrees: exit 1 and nothing on stdout on both sides.
+/// Only the stderr text differs, and the sweep compares stdout and the
+/// exit code.
+pub fn resolve_strict(store: &dyn Store, value: &str) -> Result<SessionId> {
+    // `!is_empty()` because `"".bytes().all(..)` is vacuously true and
+    // would make the empty string an id of no digits. The CLI filters
+    // empty out before calling; this is the second line of defence, not
+    // the first.
+    let row = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        // `parse` and not `unwrap`: all-ASCII-digits still overflows an
+        // i64 at twenty characters, and Python's `int` is unbounded, so
+        // a value too long to be an id is a value that names no row.
+        // Falling to the name branch would be wrong — Python asks about
+        // the id — so it is a refusal with no query behind it.
+        match value.parse::<i64>() {
+            Ok(id) => store
+                .query_opt(
+                    "SELECT id FROM vcs_sessions WHERE id = ?1 AND ended_at IS NULL",
+                    &[Value::from(id)],
+                )
+                .context("resolving --session by id")?,
+            Err(_) => None,
+        }
+    } else {
+        // `ORDER BY started_at DESC LIMIT 1` with no tie-break, which
+        // is Python's and is left alone for the reason
+        // `current_session` gives one module over: `name` is unique in
+        // practice because `vcs session start --name` is how a row gets
+        // one, and a tie-break here would be a divergence with no
+        // measurement behind it.
+        store
+            .query_opt(
+                "SELECT id FROM vcs_sessions
+                  WHERE name = ?1 AND ended_at IS NULL
+                  ORDER BY started_at DESC LIMIT 1",
+                &[Value::from(value)],
+            )
+            .context("resolving --session by name")?
+    };
+    match row {
+        Some(row) => Ok(SessionId::from_live_row(row.get_i64(0)?)),
+        // Python's first line exactly. Its `solution=` keyword carries
+        // the second and third, and its CLI prints neither — the hint
+        // written and thrown away that [`lookup`] notes above — so they
+        // are this port's, on stderr, where the sweep does not compare
+        // them and a caller still gets them.
+        None => bail!(
+            "--session={value} references no live session\n\
+             Pick a live one from `templedb vcs session list --active`, or start it \
+             with `templedb vcs session start --name <name>`."
+        ),
+    }
+}
+
 /// [`resolve`], against a write transaction rather than a [`Store`].
 ///
 /// The writer owns a `postgres::Client` outside the `Store` trait —
@@ -527,5 +630,69 @@ mod tests {
         // covered by the guard clause alone — which is the half with the
         // reasoning in it.
         assert_eq!(ignored_name(Some(SessionId(7))), None);
+    }
+
+    /// `resolve_strict` takes an id or a live name, and liveness is the
+    /// predicate on both branches.
+    ///
+    /// The fixture's five sessions are what makes this checkable
+    /// without a second fixture: 7, 9 and 10 are live, 8 and 11 have an
+    /// `ended_at`, and 10 is the only live one with a name.
+    #[test]
+    fn a_strict_resolve_takes_an_id_or_a_live_name() {
+        let c = crate::testdb::fixture();
+        assert_eq!(resolve_strict(&c, "10").unwrap(), SessionId(10));
+        assert_eq!(resolve_strict(&c, "alpha-work").unwrap(), SessionId(10));
+        // Leading zeros are an id, because `int('007')` is 7 and so is
+        // `"007".parse()`.
+        assert_eq!(resolve_strict(&c, "007").unwrap(), SessionId(7));
+    }
+
+    /// An ended session is refused on both branches, not silently
+    /// resolved.
+    ///
+    /// The id half is the one with history behind it: Python's *other*
+    /// lookup accepted an ended session until 2026-10-07, which is the
+    /// bug [`lookup`]'s comment records. `_resolve_session_strict`
+    /// arrived after that and has always carried `ended_at IS NULL`.
+    #[test]
+    fn a_strict_resolve_refuses_an_ended_session() {
+        let c = crate::testdb::fixture();
+        for value in ["8", "11", "finished", "no-such-name"] {
+            let e = resolve_strict(&c, value).unwrap_err();
+            assert!(
+                format!("{e}").contains("references no live session"),
+                "{value} was not refused with Python's wording: {e}"
+            );
+            assert_eq!(crate::code_of(&e), crate::USAGE);
+        }
+    }
+
+    /// Which strings are ids, including the two cases where this port
+    /// and Python disagree.
+    ///
+    /// Both of the last two are *refusals* here. Python's `isdigit()`
+    /// accepts them as ids and then its `int()` either resolves one
+    /// (U+0667) or crashes (U+00B2) — measured 2026-12-04 and written
+    /// up on [`resolve_strict`]. Pinned as a test rather than left to
+    /// prose because a later "tidy-up" reaching for `char::is_numeric`
+    /// would silently take U+0667 into the id branch and then refuse to
+    /// parse it, which is a third behaviour neither side has.
+    #[test]
+    fn only_ascii_digits_are_an_id() {
+        let c = crate::testdb::fixture();
+        // A name that merely looks numeric is still a name, and no live
+        // row has it, so the refusal is the answer on both sides.
+        assert!(resolve_strict(&c, " 10").is_err());
+        assert!(resolve_strict(&c, "10x").is_err());
+        assert!(resolve_strict(&c, "").is_err());
+        // An id too long for an i64 is refused without falling through
+        // to the name branch: Python asks about the id.
+        assert!(resolve_strict(&c, "99999999999999999999").is_err());
+        // U+0667 ARABIC-INDIC DIGIT SEVEN. Python resolves this to
+        // session 7; this port treats it as a name.
+        assert!(resolve_strict(&c, "\u{667}").is_err());
+        // U+00B2 SUPERSCRIPT TWO. Python crashes on it.
+        assert!(resolve_strict(&c, "\u{b2}").is_err());
     }
 }

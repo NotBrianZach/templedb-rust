@@ -107,11 +107,20 @@ impl Query {
 /// Fold one byte ASCII-only, the way SQLite's `LIKE` does.
 ///
 /// Deliberately not `char::to_lowercase`. This module is the authority
-/// on what matches, and the SQL prefilter only has to be *no narrower*
-/// than it — Postgres's `ILIKE` folds the full Unicode range and hands
-/// over more than this accepts, which `search.rs` then discards. If the
-/// authority folded more than SQLite's prefilter does, the asymmetry
-/// would run the other way and SQLite would miss files.
+/// on what matches, and either SQL prefilter may hand over more than
+/// this accepts, which [`crate::search_content`] then discards. If the
+/// authority folded *more* than a prefilter does, the asymmetry would
+/// run the other way and that backend would miss files — which is the
+/// constraint this function exists to satisfy, and it is satisfied
+/// against both backends by folding the least of the three.
+///
+/// This named Postgres `ILIKE` folding the full Unicode range as the
+/// reason until 2026-12-21. The operator has not been `ILIKE` since the
+/// prefilter moved to `text_lower`, and `lower()` folds under the
+/// database ctype — `C` on this port's cluster, so ASCII only, the same
+/// as here. Step 80 measured it; see `search.rs`. The constraint is
+/// unchanged and only its one named instance was wrong, which is why
+/// this function is not.
 ///
 /// Working a byte at a time also keeps the returned offsets valid in
 /// the original string, which lowercasing into a new `String` would
@@ -178,8 +187,16 @@ pub fn occurrences(haystack: &str, needle: &str) -> Vec<usize> {
 pub struct CorpusStats {
     /// Number of current, active, text files.
     pub docs: i64,
-    /// Total length of all of them, in characters.
-    pub total_chars: i64,
+    /// Total length of all of them, in **UTF-8 bytes**.
+    ///
+    /// Bytes and not characters, and the field was called `total_chars`
+    /// until 2026-12-19. Renaming it is the point rather than tidiness:
+    /// a field named for a unit it does not hold is the silent
+    /// divergence this project treats as its one unacceptable outcome,
+    /// and characters is a unit only one of the two backends can
+    /// measure. See [`crate::corpus_stats`] for the measurement and for
+    /// why the unit moved.
+    pub total_bytes: i64,
 }
 
 impl CorpusStats {
@@ -187,7 +204,7 @@ impl CorpusStats {
         if self.docs == 0 {
             return 1.0;
         }
-        (self.total_chars as f64 / self.docs as f64).max(1.0)
+        (self.total_bytes as f64 / self.docs as f64).max(1.0)
     }
 }
 
@@ -200,17 +217,44 @@ const B: f64 = 0.75;
 /// BM25 for one document.
 ///
 /// `tf` is per term, in the query's order; `df` likewise — the number
-/// of candidate documents containing that term, which is the whole
-/// corpus's document frequency because a document the prefilter dropped
-/// cannot contain the term.
+/// of **retrieved** documents containing that term, which for this
+/// function's one caller is every retrieved document, because
+/// [`crate::search_content`] retrieves conjunctively: a document that
+/// does not contain every term is not in the set `df` is counted over.
+/// So `idf` is a per-query constant here rather than a per-term weight.
 ///
-/// Length is counted in characters rather than tokens. Tokenising
+/// This said `df` was "the whole corpus's document frequency, because a
+/// document the prefilter dropped cannot contain the term" until
+/// 2026-12-21, and it was false twice over. A document the prefilter
+/// dropped for lacking term *j* can plainly contain term *i*; and the
+/// count was taken over the rows the prefilter returned rather than over
+/// the rows the matcher kept, which is a quantity the two backends
+/// disagreed about — see the `df` comment in [`crate::search_content`]
+/// for the corpus that measured it. A true corpus document frequency
+/// would need one count per term over every document, which is the read
+/// this function's design exists to avoid.
+///
+/// Length is counted in **UTF-8 bytes** rather than tokens. Tokenising
 /// 112 MB of source to get a token count, per invocation, would cost
 /// more than the ranking is worth, and the normalisation only needs a
 /// consistent measure of "how much room did this file have".
-pub fn bm25(tf: &[usize], df: &[usize], doc_chars: usize, corpus: CorpusStats) -> f64 {
+///
+/// That sentence said *characters* until 2026-12-19, and the clause it
+/// ends on is what decided the change: **consistency is the whole
+/// requirement, and characters cannot be measured consistently here.**
+/// SQLite's `LENGTH()` stops at the first NUL and nothing in its
+/// built-ins counts past one, so a character count is available on one
+/// of this port's two backends and not the other. Bytes are exact on
+/// both. See [`crate::corpus_stats`].
+///
+/// Bytes are also the unit the rest of [`crate::search_content`]
+/// already worked in: [`occurrences`] indexes `text.as_bytes()`, the
+/// spans it returns are byte offsets, `term.len()` is a byte length and
+/// [`snippet`] slices on byte boundaries. `doc_chars` was the one
+/// code-point quantity in the pipeline.
+pub fn bm25(tf: &[usize], df: &[usize], doc_bytes: usize, corpus: CorpusStats) -> f64 {
     let n = corpus.docs.max(1) as f64;
-    let norm = K1 * (1.0 - B + B * (doc_chars as f64 / corpus.avg_len()));
+    let norm = K1 * (1.0 - B + B * (doc_bytes as f64 / corpus.avg_len()));
     tf.iter()
         .zip(df)
         .map(|(&tf, &df)| {
@@ -459,7 +503,7 @@ mod tests {
     fn bm25_prefers_more_mentions_and_shorter_files() {
         let corpus = CorpusStats {
             docs: 1000,
-            total_chars: 1_000_000,
+            total_bytes: 1_000_000,
         };
         let many = bm25(&[10], &[50], 1000, corpus);
         let few = bm25(&[1], &[50], 1000, corpus);
@@ -483,7 +527,7 @@ mod tests {
     fn bm25_survives_an_empty_corpus() {
         let empty = CorpusStats {
             docs: 0,
-            total_chars: 0,
+            total_bytes: 0,
         };
         assert!(bm25(&[1], &[1], 10, empty).is_finite());
     }

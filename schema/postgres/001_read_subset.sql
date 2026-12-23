@@ -4,16 +4,30 @@
 -- database has 171 rows of type `table` in `sqlite_master` — 160 once
 -- FTS5's ten shadow tables are set aside — plus 45 views, 61 triggers
 -- and 381 indexes, of which 285 are not SQLite's own autoindexes. This
--- file has twenty-three tables and two views, because that is the entire
+-- file has twenty-seven tables and three views, because that is the entire
 -- set the Rust port touches today. The full translation is the next step
 -- toward Postgres as the primary store and belongs with the write-path
--- design document, not here: the remaining 148 tables have no reader in
+-- design document, not here: the remaining 145 tables have no reader in
 -- this codebase yet, and mirroring data nothing reads would be work with
 -- no way to verify it.
 --
 -- The counting method is spelled out because the previous numbers here
 -- (163 tables, 361 indexes) were right when written and are not any
 -- more, and nothing in the gate recounts them.
+--
+-- *This sentence said "twenty-three tables and two views" until
+-- 2026-12-13, when step 69 added the twenty-sixth and recounted the
+-- rest, and "twenty-six" until step 70 added `edit_sessions` the
+-- following day: `grep -c '^CREATE TABLE ' ` says twenty-seven and
+-- `grep -c '^CREATE VIEW '` says three.* The README has said **25 and
+-- 3** in four present-tense places since `commit_files` arrived, so the
+-- two artifacts disagreed by two tables and a view for weeks while both
+-- were read as current. This is the paragraph immediately above a
+-- warning that the numbers in it decay, which is the second time in this
+-- tree that a sentence about staleness went stale — `The schemas nothing
+-- was checking` is the first. Neither count is gate-checked:
+-- `gate_counts.rs` reads README.md and nothing reads this header, so the
+-- recount is a recount and not a fix.
 --
 -- Columns are likewise limited to the ones the queries name, plus the
 -- keys the joins and uniqueness constraints need. The omitted columns
@@ -27,14 +41,30 @@
 -- view, which is a first here. That `file_types` was itself named above
 -- as an example of a table the boundary should not be dragged toward is
 -- the ordinary case of the rule working: a reader appeared, so it moved.
+-- It moved again on 2026-11-19 and the second move was a *writer's*:
+-- `file retype --apply` inserts three columns no reader names, so the
+-- table is now at all five. See its own note.
 --
 -- Two tables are exceptions to "follow the readers", and they follow
 -- the same rule read sideways: nothing *reads* them here, a writer
 -- writes them, and the columns carried are the ones that writer
 -- supplies. `vcs_working_state` at nine of eleven, and
--- `vcs_commit_metadata` at three of forty — where the trim is not a
--- boundary decision at all but the table's entire information content.
--- See each table's own note.
+-- `vcs_commit_metadata` at twelve of twenty-eight. See each table's
+-- own note.
+--
+-- `vcs_commit_metadata` said "three of forty" here until 2026-11-26,
+-- and both numbers were wrong in instructive ways. Forty was never the
+-- width — the table has twenty-eight columns and always has. And three
+-- was justified by a measurement of live NULLs rather than by the rule
+-- above, so when one row stopped being NULL the justification went
+-- stale while the number stayed. Step 50 re-derived it from the writer,
+-- which is the rule this paragraph already stated. The lesson is the
+-- one the README keeps relearning: a column count defended by live
+-- data decays, and a column count defended by a writer in this
+-- repository does not.
+--
+-- `vcs_session_heads` joined the list on 2026-11-26 at all six columns,
+-- for the reason its own note gives — there was nothing to trim to.
 --
 -- It was three tables until 2026-10-30. `edit_intents` left the list by
 -- gaining readers — `intent list` and `intent show` — and is now at all
@@ -64,7 +94,12 @@ BEGIN;
 -- 1. EVERY TEXT COLUMN IS `COLLATE "C"`.
 --
 --    (`checkouts.checkout_at DESC, id DESC` sorts on text too, which
---    makes five.)
+--    makes five. And since 2026-11-23 one query *compares* text
+--    without sorting it — the blob-age discriminator's
+--    `cb.created_at > <checkout_at>` — which the same collation
+--    decision covers for the same reason and which would not have
+--    shown up in a count of `ORDER BY`s. Six consumers, five of them
+--    sorts.)
 --
 --    SQLite compares TEXT with BINARY collation: byte order, always.
 --    Postgres uses the database's collation, which on a typical
@@ -137,18 +172,52 @@ CREATE TABLE projects (
     project_type     text COLLATE "C"
 );
 
--- Two of five live columns: `search files` prints `type_name` through
--- `files_with_types_view` and the view's join needs `id`. `category` is
--- carried by the live view as `file_category` and by no reader here, so
--- it stays out along with `description` and `created_at` — the
--- projection below drops it, which is why the table can.
+-- **All five live columns since 2026-11-19**, and two until then.
 --
--- The 23rd table, added 2026-11-17 with `search files`. It is the first
--- one in the subset that exists only to be *joined through* — nothing
--- selects from it directly, in either implementation.
+-- The 23rd table, added 2026-11-17 with `search files`. It is still the
+-- only one in the subset that exists purely to be *joined through* —
+-- `search files` prints `type_name` through `files_with_types_view` and
+-- nothing in either implementation selects from this table directly.
+--
+-- The three columns that arrived are the three `file retype --apply`
+-- inserts, and they are a reader-free growth of the boundary for the
+-- second time in this file. `category` is the one that forced it:
+-- `TEXT NOT NULL` with no default in the live schema, so Python's
+-- `INSERT OR IGNORE INTO file_types (type_name, category, description)
+-- VALUES (?, 'uncategorized', 'Auto-registered by file retype')` has no
+-- faithful translation into a table that lacks it. `description`
+-- carries that provenance string, which is the only thing
+-- distinguishing a type this command minted from one migration 138
+-- seeded. `created_at` is `TEXT NOT NULL` live, defaulted over there
+-- and supplied from the clock here.
+--
+-- **Straight to all five rather than to "the columns the writer
+-- supplies"**, which is the projection rule `vcs_working_state` and
+-- `vcs_commit_metadata` still follow. That is this file's own history
+-- talking rather than tidiness: `edit_intents` sat at twelve of
+-- fourteen with a header paragraph saying so for eighteen days after
+-- the other two landed, and the correction is six screens down. A table
+-- at all of its columns has no count left in prose to decay. The cost
+-- was 188 rows times three columns.
 CREATE TABLE file_types (
-    id        bigint PRIMARY KEY,
-    type_name text COLLATE "C" NOT NULL UNIQUE
+    id          bigint PRIMARY KEY,
+    type_name   text COLLATE "C" NOT NULL UNIQUE,
+    -- NOT NULL reproduced, because it is the constraint that made this
+    -- step a schema change rather than a write: it is what rules out an
+    -- insert naming only `type_name`. Nine distinct values live and
+    -- none of them is `'uncategorized'` — the create arm has never
+    -- fired upstream.
+    category    text COLLATE "C" NOT NULL,
+    -- Nullable live and non-NULL on all 188 rows.
+    description text COLLATE "C",
+    -- `DEFAULT (datetime('now'))` live, and deliberately *not*
+    -- reproduced as a Postgres default: `edit_intents.created_at` made
+    -- the same call, on the grounds that a writer supplying the value
+    -- from the injected clock is assertable where a server-side default
+    -- is a column a test has to exclude. Eight distinct values across
+    -- the 188 mirrored rows, which is migration 138's seeding visible
+    -- in the data.
+    created_at  text COLLATE "C" NOT NULL
 );
 
 CREATE TABLE project_files (
@@ -167,6 +236,31 @@ CREATE TABLE project_files (
     -- mirror's job is to carry what is there. No live row dangles today
     -- (0 of 2,780), so the constraint would buy nothing either.
     file_type_id  bigint,
+    -- The two `templedb commit <slug> <dir>` computes for an added file,
+    -- and the first pair in this table carried for a writer rather than
+    -- a reader: nothing in either implementation selects them. Step 52.
+    --
+    -- They are here and `updated_at` is not, which is the same call
+    -- `vcs_commit_metadata.updated_at` got one table over and for the
+    -- same two reasons. These two are *computed* by the writer, so the
+    -- port can be wrong about them — `component_name` is
+    -- `Path(file_path).stem`, whose rule CPython changed between 3.13
+    -- and 3.14, which makes it this step's `python_float`. `updated_at`
+    -- is not computed by anyone: `update_project_files_updated_at`
+    -- rewrites it on every row UPDATE, so carrying it would be carrying
+    -- a column in order to compare two `datetime('now')`s, and it would
+    -- oblige the five other shipped writers of this table to start
+    -- supplying it.
+    --
+    -- Nullable, both of them, and `component_name` is the reason that is
+    -- a measurement rather than caution: 516 of the 2,547 active live
+    -- rows hold NULL as of 2026-11-28. `file_name` is non-NULL on all
+    -- 2,547 and is
+    -- nullable anyway, because `file set`'s INSERT in this port does not
+    -- name it — see the README's *The column a shipped writer does not
+    -- write*.
+    file_name     text COLLATE "C",
+    component_name text COLLATE "C",
     lines_of_code bigint,
     -- migration 106. Read by `file ls -l`, which renders NULL as the
     -- word `immutable`, and filtered on by `--edit-mode`. Nullable and
@@ -191,8 +285,62 @@ CREATE TABLE content_blobs (
     content_text    text,
     content_blob    bytea,
     content_type    text COLLATE "C" NOT NULL,
-    file_size_bytes bigint NOT NULL
+    file_size_bytes bigint NOT NULL,
+    -- The blob-age discriminator's whole input. `_scan_changes` asks
+    -- "could this file ever have been in the tree I am diffing?" and
+    -- answers it by comparing this against `checkouts.checkout_at`: a
+    -- blob created after the materialise cannot have been in the tree,
+    -- so the file's absence is not a deletion. Without the column that
+    -- question has no answer on this backend, and the suppressed case
+    -- is the one that tombstoned a file on 2026-10-13.
+    --
+    -- `COLLATE "C"` is load-bearing here rather than conventional,
+    -- which is why it gets a note of its own: the comparison is a
+    -- string `>` on a `YYYY-MM-DD HH:MM:SS` timestamp, so the two
+    -- backends have to order these the same way or the discriminator
+    -- suppresses different deletions on each. `checkout_at` is
+    -- `COLLATE "C"` for the sort it already had; this one is for the
+    -- comparison against it.
+    --
+    -- NOT NULL, unlike `checkouts.checkout_at` beside it. Measured
+    -- 2026-11-23: 0 of the 6,600 live rows are NULL, every one is
+    -- exactly 19 characters, and there are 3,140 distinct values
+    -- spanning 2026-02-22 to 2026-11-24. The live column is
+    -- `DEFAULT (datetime('now'))` and nothing writes it explicitly, so
+    -- a NULL would need a writer that names the column and passes one.
+    created_at      text COLLATE "C" NOT NULL
 );
+
+-- `reference_count` is NOT here, and the omission is load-bearing
+-- rather than incidental. Audited 2026-12-03.
+--
+-- Live SQLite maintains it with three triggers on `file_contents` and
+-- no application code: `increment_blob_reference` on INSERT,
+-- `decrement_blob_reference` on DELETE, and `update_blob_reference`
+-- `AFTER UPDATE OF content_hash ... WHEN OLD.content_hash IS NOT
+-- NEW.content_hash`, which decrements the old hash's row (floored with
+-- `MAX(0, ...)`) and increments the new one's.
+--
+-- That third trigger fires on exactly what `intent apply` writes — it
+-- points `file_contents.content_hash` at the proposed hash — and this
+-- file defines **no triggers at all**, 0 against the live database's
+-- 61. So the port's `intent apply` against Postgres looks like it must
+-- drift the count away from what the same command does on SQLite.
+--
+-- It does not, and the only reason is that the column is absent here.
+-- There is nothing on this side for the trigger to disagree with, so
+-- the divergence has no column to live in.
+--
+-- **What that means for anything that adds it.** A blob GC is the
+-- obvious candidate — `admin checkout-gc` already has three passes and
+-- a fourth over unreferenced blobs would want this count. Adding the
+-- column without porting all three triggers in the same step produces
+-- a divergence that is invisible to every check this repository has:
+-- the Python byte-diff cannot see it because no command prints a
+-- reference count, `sweep-pg` cannot see it because both backends are
+-- read through the same ported queries, and the state digest cannot
+-- see it because a column no query selects is not in the digest. That
+-- is the whole of *Triggers are the gate's blind spot* in one column.
 
 -- `content_text` is not `COLLATE "C"`, and unlike the columns above
 -- that is not because nothing compares it. `search content` compares it
@@ -230,9 +378,23 @@ CREATE TABLE content_blobs (
 --
 -- SQLite needs no equivalent: its `LIKE` is already ASCII
 -- case-insensitive and reasonably quick, and this port does not own
--- that schema anyway. So the prefilter column differs per backend. The
--- candidate sets do not — see `search.rs`, which also explains why the
--- prefilter is allowed to fold more than the Rust matcher does.
+-- that schema anyway. So the prefilter column differs per backend.
+--
+-- **And so do the candidate sets.** This said they did not until
+-- 2026-12-21, which step 80 measured and disproved. On *case* the two
+-- really are the same predicate — `lower()` folds under the database
+-- ctype and this cluster's is `C`, so it folds ASCII and nothing else,
+-- exactly like SQLite's `LIKE` — but this column is generated from the
+-- *escaped* `content_text`, so a document holding a U+0000 reads here
+-- as holding a `'0'` and the term `0` selects it on Postgres alone.
+-- The reverse happens too: a term holding a U+0000 truncates SQLite's
+-- `LIKE` pattern to `%` and selects everything. Neither set contains
+-- the other.
+--
+-- The hit lists still agree, because `textsearch` is the authority and
+-- discards whatever either prefilter over-selected — see `search.rs`.
+-- What did not agree was `df`, which was counted over the rows this
+-- column returned; step 80 moved it below that discard.
 --
 -- `GENERATED ... STORED` rather than a column the mirror fills, so it
 -- cannot go stale and so `mirror` needs no knowledge of it. The COPY
@@ -324,21 +486,56 @@ CREATE TABLE vcs_branches (
 -- LIMIT 1` — and *that* function does not create, where the one
 -- `session.rs` declines does. So the name is readable here on the
 -- ordinary rule and refused there on the write rule; see
--- `checkouts.rs`. `author`, `host`, `pid`, `ended_reason`,
--- `expected_lifetime_seconds` and `reap_policy` belong to
--- `vcs session list` / `show` / `prune`, none of which is ported — and a
--- column with no reader has nothing to verify a mirror against.
+-- `checkouts.rs`.
+--
+-- `author` is the fifth and arrived 2026-12-04 with
+-- `status::all_sessions_view` — the `vcs status --all` grouping, whose
+-- per-session header line interpolates it directly. Nothing branches on
+-- it, which makes it the first column in this file carried for a
+-- rendering alone; the alternative was leaving `--all` unported, since a
+-- header that says `None` where Python names a person is a divergence on
+-- stdout. `host`, `pid`, `ended_reason`, `expected_lifetime_seconds`
+-- and `reap_policy` belong to `vcs session list` / `show` / `prune`,
+-- none of which is ported — and a column with no reader has nothing to
+-- verify a mirror against.
+--
+-- `author` is also the first column in this file that **no invocation
+-- reaches**, which is a different claim from having no reader and is
+-- recorded in the README's *Known gaps*. `all_sessions_view` reads it
+-- and `vcs status` is not a command in this port, so `just sweep-pg`
+-- verifies this column by never asking about it. The subset has
+-- followed the readers for sixty-one steps and "reader" has silently
+-- meant "command" for every one of them; this is the first that is a
+-- library function instead.
+--
+-- The paragraph above this one said **three readers** for this table
+-- until 2026-12-05 and named two. Recounted by grep rather than by
+-- memory, there are five: `session.rs`, `checkouts.rs`, `vcs.rs`'s
+-- `--staged` listing, `edittree.rs`'s retired-tree query and
+-- `status.rs`. Three of the five reach the table through a LEFT JOIN,
+-- which is why the memory undercounted. The column list is unchanged
+-- by the recount — see `mirror.rs` for the table.
 --
 -- `ended_at IS NULL` means active, which is the one predicate anything
--- here asks. 842 rows live, 40 of them active.
+-- here asks. **1,434 rows live on 2026-12-05, 7 of them active.** This
+-- said "842 rows live, 40 of them active", and both halves had moved:
+-- the total is the one live count in this port that can move *down*,
+-- because `vcs session prune` deletes rows — it was 1,742 on 2026-12-04
+-- and 1,434 a day later — and the active figure is a snapshot of who is
+-- running, which is 0.5% rather than the 5% the index comment below
+-- claimed.
 CREATE TABLE vcs_sessions (
     id         bigint PRIMARY KEY,
     name       text COLLATE "C",
     started_at text COLLATE "C",
-    ended_at   text COLLATE "C"
+    ended_at   text COLLATE "C",
+    author     text COLLATE "C"
 );
 
--- Active sessions are 5% of the table and the only ones ever looked up.
+-- Active sessions are 0.5% of the table on 2026-12-05 — 7 of 1,434 —
+-- and the only ones ever looked up. The partial index is more selective
+-- than when it was written, not less, so the recount strengthens the
+-- reason rather than undermining it.
 CREATE INDEX vcs_sessions_live ON vcs_sessions (id) WHERE ended_at IS NULL;
 
 -- Which directory on disk holds a project's content. Seven columns of
@@ -351,9 +548,13 @@ CREATE INDEX vcs_sessions_live ON vcs_sessions (id) WHERE ended_at IS NULL;
 -- invented. Python resolves both labels from these rows. See the
 -- README's *The resolver the hardcoded paths were standing in for*.
 --
--- `branch_name` and `last_sync_at` are selected by Python's resolution
--- query and read by neither purpose this port implements, so they are
--- the two left out.
+-- **All nine columns since step 55.** `branch_name` was the one left
+-- out — selected by Python's resolution query and read by neither
+-- purpose this port implements — and `create_or_update` writes it, so
+-- it arrives for a writer exactly as `last_sync_at` did in step 53.
+-- Those two are now the only columns here that no read in this port
+-- selects, which makes this the first table in the subset to be
+-- complete *because of* its writers rather than its readers.
 --
 -- No FK on `session_id`, for `vcs_commits`'s reason one table up:
 -- `vcs session prune` can delete a session whose checkout rows still
@@ -366,22 +567,210 @@ CREATE TABLE checkouts (
     id            bigint PRIMARY KEY,
     project_id    bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     checkout_path text COLLATE "C" NOT NULL,
+    -- Arrived with step 55's `create_or_update`, which names it in both
+    -- halves of its upsert. Selected by Python's resolution query and
+    -- read by neither purpose this port implements, so until a writer
+    -- needed it this was the one column of nine left out.
+    --
+    -- Nullable with no default, which is weaker than the live column in
+    -- one direction and stronger in another, and both are deliberate.
+    -- Live is `TEXT DEFAULT 'main'`: no NOT NULL, so NULL is reachable
+    -- there too, and the default is what a statement that omits the
+    -- column gets. This port's writer never omits it — `branch_name`
+    -- is a required parameter of `create_or_update` with `"main"`
+    -- supplied by the caller, the same treatment `checked_out_at` gets
+    -- one table down — so declaring the default here would be a claim
+    -- about the schema standing in for a claim about Python. Measured
+    -- 2026-11-29 over 321 live rows: 321 are `main` and none is NULL.
+    branch_name   text COLLATE "C",
     -- The sort key, and the one with no tie-break on Python's side.
     -- Second granularity, and resolution takes `[0]` — so a tie decides
     -- which directory a command reads. This port adds `id DESC`; zero
     -- of the 96 active rows are tied today. See `checkouts.rs`.
     checkout_at   text COLLATE "C",
+    -- Nothing in this port selects it. `update_sync_time` writes it, as
+    -- the first statement of step 53's block, and that is the whole
+    -- reason it is here.
+    --
+    -- No trigger rewrites it, which is what separates this call from
+    -- `project_files.updated_at`'s: that column is omitted because
+    -- `update_project_files_updated_at` overwrites whatever a statement
+    -- supplies, so carrying it would compare two `datetime('now')`s.
+    -- `checkouts` declares no triggers at all — dumped 2026-11-29,
+    -- zero on this table and zero on `checkout_snapshots` — so the only
+    -- writer of this column is the statement, and omitting it would
+    -- have been a silent divergence rather than a free one.
+    --
+    -- Nullable, which is the live column: `TEXT` with no default and no
+    -- NOT NULL. Measured 2026-11-29 over 315 rows: **177 are NULL** and
+    -- 138 carry a timestamp, so the sync time is absent on more than
+    -- half the fleet and a port that made it NOT NULL could not load
+    -- the mirror.
+    last_sync_at  text COLLATE "C",
     is_active     integer,
     -- migration 113: `canonical` / `edit` / `scratch`. Nullable, and
     -- non-NULL on every live row; a NULL matches no bucket in either
     -- implementation rather than defaulting to one.
     kind          text COLLATE "C",
-    session_id    bigint
+    session_id    bigint,
+    -- Declared with step 55, and it is semantics rather than an index.
+    -- It is `create_or_update`'s `ON CONFLICT` target: the live table
+    -- declares `UNIQUE(project_id, checkout_path)` and upstream's
+    -- upsert names exactly that pair, so without the constraint the
+    -- statement does not merely run slower — Postgres refuses to plan
+    -- it at all ("there is no unique or exclusion constraint matching
+    -- the ON CONFLICT specification"). Measured 2026-11-29: 321 rows,
+    -- 321 distinct pairs.
+    UNIQUE (project_id, checkout_path)
 );
 
 -- Resolution is always "this project's active rows, newest first".
 CREATE INDEX checkouts_project_active
     ON checkouts (project_id, is_active, checkout_at DESC);
+
+-- The two partial UNIQUE indexes the live table declares, carried for
+-- the same reason the constraint above is: they are the only things
+-- that make a wrong `create_or_update` *fail* rather than quietly
+-- produce a state SQLite would have refused. Neither is an index this
+-- subset's reads need — resolution is served by `checkouts_project_active`
+-- — and a mirror that omitted them would load the same 321 rows.
+--
+-- `checkouts_one_canonical` is migration 122's, and it is the whole
+-- reason `create_or_update` has a retirement statement at all: the
+-- canonical path is derived from `$HOME`, so it changes for a reason as
+-- ordinary as a relocated config dir, and the INSERT would then add a
+-- second active canonical row and abort on this index. Upstream retires
+-- the others first so the invariant holds by construction.
+--
+-- `checkouts_one_edit_per_session` is the one upstream does **not**
+-- clear the way for, and carrying it is what let the port measure that.
+-- See `checkouts.rs`'s note on the write upstream cannot complete: the
+-- retirement above is scoped `kind = 'canonical'`, so an `edit` row for
+-- a (project, session) pair that already has one at a different path
+-- reaches the INSERT, misses the `(project_id, checkout_path)` conflict
+-- target, and violates this index instead. Reproduced rather than
+-- fixed, and the port's test asserts the failure.
+--
+-- `WHERE kind = ... AND is_active = 1` on both, exactly as live: a
+-- retired row is excluded, which is what makes `deactivate` a usable
+-- way out of either collision.
+CREATE UNIQUE INDEX checkouts_one_canonical
+    ON checkouts (project_id)
+ WHERE kind = 'canonical' AND is_active = 1;
+CREATE UNIQUE INDEX checkouts_one_edit_per_session
+    ON checkouts (project_id, session_id)
+ WHERE kind = 'edit' AND is_active = 1;
+
+-- The 24th table, added 2026-11-26 with `_detect_conflicts`. What the
+-- database held for one file when one tree was cut, which is the
+-- baseline a workspace commit compares against before it overwrites
+-- anything.
+--
+-- All six columns since step 53. It was four of six while this table
+-- was only read: `checked_out_at` is selected by `get_snapshot` and
+-- read by neither check, so it was the subset's eighth
+-- select-and-discard, and `id` is here because every table in this
+-- subset paginates on one.
+--
+-- `record_snapshot` names `checked_out_at` explicitly — it does not let
+-- the live `DEFAULT (datetime('now'))` supply it — so the column is now
+-- written rather than merely selected, and it is spelled out here for
+-- the reason `file_contents.updated_at` is: a writer that leaned on a
+-- default would be asserting something about the schema instead of
+-- about Python, and this port's writes take their instant from
+-- `Clock` so that a test can pin it.
+--
+-- No FK on either reference, and the two have different reasons.
+-- `checkout_id` CASCADEs from `checkouts` live and `checkouts` is
+-- mirrored above, so that one would be safe. `file_id` would not be:
+-- `vcs commit` hard-deletes a `project_files` row for a committed
+-- deletion and nothing reaps the snapshots naming it, so an orphan is a
+-- state the live database can reach and a mirror that enforced the
+-- constraint would refuse to load it — `vcs_file_states.file_id`'s
+-- reasoning two tables down. Declaring one and not the other would read
+-- as a judgement about which reference matters; neither is declared.
+--
+-- `UNIQUE (checkout_id, file_id)` **is** declared, because it is the
+-- predicate the reader selects on and the reason it needs no tie-break.
+-- The live table declares it too. Measured 2026-11-26: 112,118 rows,
+-- 278 distinct checkouts, 0 NULLs in either compared column.
+--
+-- `id` carried no identity while this table was only read, and the
+-- prediction written here — that `record_snapshot` would be the thing
+-- to move it into `IDENTITY_TABLES` — came true in step 53. The clause
+-- is at the foot of this file now.
+--
+-- It is needed for a sharper reason than "the INSERT names no id".
+-- `record_snapshot` is an `INSERT OR REPLACE`, and REPLACE **does not
+-- update the conflicting row** — it deletes it and inserts a new one,
+-- so the id changes. Measured in SQLite 2026-11-29 against this exact
+-- DDL: three rows at ids 1, 2, 3, and replacing the one at id 2 left
+-- ids 1, 3 and **4**. So the port spells the statement as a DELETE
+-- followed by an INSERT that names no id, and the identity is what
+-- supplies the fresh one. An `ON CONFLICT (checkout_id, file_id)
+-- DO UPDATE` would be the shorter Postgres statement, would agree on
+-- every other column, and would be wrong about this one.
+CREATE TABLE checkout_snapshots (
+    id           bigint PRIMARY KEY,
+    checkout_id  bigint NOT NULL,
+    file_id      bigint NOT NULL,
+    -- `COLLATE "C"` though nothing sorts on it: the reader compares it
+    -- for equality against `file_contents.content_hash`, and equality
+    -- under a nondeterministic collation is not guaranteed to be byte
+    -- equality. The convention in this file is that a hash column
+    -- carries the clause, and this is the fifth to do so.
+    content_hash text COLLATE "C" NOT NULL,
+    version      bigint NOT NULL,
+    -- `NOT NULL` with no default, which is half of the live column:
+    -- live it is `TEXT NOT NULL DEFAULT (datetime('now'))`. The NOT NULL
+    -- is carried because 0 of the 127,969 live rows are NULL and
+    -- `record_snapshot` always supplies a value; the default is not,
+    -- so a writer that forgot the column fails here rather than
+    -- silently taking the server's clock. Step 53.
+    checked_out_at text COLLATE "C" NOT NULL,
+    UNIQUE (checkout_id, file_id)
+);
+
+-- The **twenty-seventh** table, step 70, at six of its live seven
+-- columns. `SyncManager.get_edit_session` is the only reader in the
+-- ported surface and it selects five — `id`, `started_at`, `hostname`,
+-- `pid`, `reason` — with `project_id` in the `WHERE`. So this is
+-- "follow the readers" again, and the one column left outside is
+-- `auto_commit`, written by `templedb edit --auto-commit` and read by
+-- `end_edit_session`, neither of which is ported.
+--
+-- The table holds **0 rows** in the live file, measured 2026-12-13.
+-- That is the second new table in a row to arrive empty — `vcs_merges`
+-- was 0 for step 69 the same day — and it has the same consequence,
+-- recorded in *Known gaps* rather than argued here: the cross-backend
+-- digest compares 0 against 0, so the copy is evidenced by a generated
+-- corpus on both engines and by nothing that reads this machine.
+--
+-- `UNIQUE (project_id)` is carried and it is load-bearing rather than
+-- decorative. Upstream's read is a bare `SELECT ... WHERE project_id =
+-- ?` with `fetchone()` and no `ORDER BY`, so a second row for one
+-- project would make the answer the engine's choice — exactly the
+-- unspecified-order shape step 69's merge tie-break exists for, except
+-- that here the live constraint removes the question instead of this
+-- port answering it. Dropping the clause would create a divergence the
+-- live database cannot have.
+--
+-- `pid` is `bigint` though the live column is `INTEGER` holding a
+-- process id: the subset's convention is that every integer is
+-- `bigint`, and nothing here arithmetics on it.
+CREATE TABLE edit_sessions (
+    id         bigint PRIMARY KEY,
+    project_id bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    -- `NOT NULL` carried, the live `DEFAULT (datetime('now'))` not, for
+    -- the reason every timestamp column in this file gives: a mirrored
+    -- row already has a value and a copy that generated one would be a
+    -- copy of the server's clock.
+    started_at text COLLATE "C" NOT NULL,
+    hostname   text COLLATE "C",
+    pid        bigint,
+    reason     text COLLATE "C",
+    UNIQUE (project_id)
+);
 
 CREATE TABLE vcs_commits (
     id               bigint PRIMARY KEY,
@@ -414,6 +803,64 @@ CREATE TABLE vcs_commits (
 CREATE INDEX vcs_commits_project_time
     ON vcs_commits (project_id, commit_timestamp DESC, id ASC);
 
+-- A session's private branch tip, and the commit it forked from.
+-- Migration 107's Phase B: a commit is tagged with `session_id` and
+-- accumulates here until `publish` fast-forwards the shared
+-- `vcs_branches.head_commit_id` onto it.
+--
+-- The 25th table, **all six columns**, and the first table in this file
+-- whose writer and whose reader are the same statement block: the
+-- advance arm selects `id` for the row it is about to update, and the
+-- seed arm exists because that select found nothing. So it does not
+-- join the writer-only list that `edit_intents` and `vcs_working_state`
+-- had to argue their way off.
+--
+-- `updated_at` is carried for `mirror`'s reason rather than a reader's
+-- — the cross-backend digest compares it, so the column has to hold
+-- what the live rows hold. Both of this port's arms supply it from the
+-- injected clock; upstream's UPDATE spells `datetime('now')` and its
+-- INSERT lets the live DEFAULT fill it, and this subset declares no
+-- DEFAULT because a mirrored row already has one. Same call
+-- `edit_intents.created_at` made.
+--
+-- All three references are declared, and that is a departure from
+-- `vcs_commits.session_id` one table up rather than an inconsistency
+-- with it. The rule this file follows is: declare an FK when the live
+-- schema declares one, the referenced table loads first, and the
+-- dangling state is unreachable. The live `vcs_commits.session_id`
+-- carries **no** FK, so `vcs session prune` leaves tagged commits
+-- behind by design and a mirror enforcing the constraint would refuse
+-- real rows. Here the live schema declares `ON DELETE CASCADE` on
+-- `session_id` and `branch_id` — prune takes these rows with it — and a
+-- plain NO ACTION on both commit references, which is what stops a
+-- commit being deleted out from under a head. Measured 2026-11-26
+-- across all 77 live rows: 0 dangling in any of the four columns, 68
+-- distinct sessions over 8 branches.
+--
+-- `UNIQUE (session_id, branch_id)` is the live constraint and it is the
+-- predicate the advance arm selects on, so it is also the reason that
+-- select needs no tie-break.
+--
+-- `id` gets an identity clause at the foot of this file: the seed arm
+-- generates one. It is the first table here to arrive already needing
+-- it, rather than as a reader's table that a later write promoted.
+CREATE TABLE vcs_session_heads (
+    id             bigint PRIMARY KEY,
+    session_id     bigint NOT NULL REFERENCES vcs_sessions(id) ON DELETE CASCADE,
+    branch_id      bigint NOT NULL REFERENCES vcs_branches(id) ON DELETE CASCADE,
+    head_commit_id bigint NOT NULL REFERENCES vcs_commits(id),
+    -- Documented upstream as "NULL = branch was empty at session
+    -- start", and **0 of 77 live rows are NULL**. That is not because
+    -- no session ever forked from an empty branch; it is because the
+    -- value is read one statement too late. See the README's *The base
+    -- that is never the fork point*. Nullable anyway, because the
+    -- column is nullable upstream and a port that narrowed it would be
+    -- asserting the bug is permanent.
+    base_commit_id bigint REFERENCES vcs_commits(id),
+    updated_at     text COLLATE "C" NOT NULL,
+    UNIQUE (session_id, branch_id)
+);
+
 CREATE TABLE vcs_file_states (
     id           bigint PRIMARY KEY,
     commit_id    bigint NOT NULL REFERENCES vcs_commits(id) ON DELETE CASCADE,
@@ -436,6 +883,27 @@ CREATE TABLE vcs_file_states (
     -- and raises `TypeError` on these rows, after printing the rows
     -- above the first deletion; 29 rows in the live database have one.
     content_hash text COLLATE "C",
+    -- Migration 118's other denormalised column, and the one
+    -- `record_file_change` exists to write. Step 52.
+    --
+    -- Carried for the writer, like `file_path` above, and with the same
+    -- absence of a reader on either side. What makes it worth the width
+    -- is that it is the only output of `record_file_change`'s statement
+    -- that survives the *second* statement each per-file writer runs: a
+    -- caller's `ON CONFLICT (commit_id, file_id) DO UPDATE` sets
+    -- `content_hash`, `file_size`, `line_count` and `change_type` and
+    -- does not name this one. So a port that folded the two statements
+    -- into one — which `commit_staged` was right to do for its own
+    -- unreachable arm — would drop this column silently, and nothing
+    -- that selects anything would notice.
+    --
+    -- Live, over all 9,155 rows: set on 1,913 of 4,030 `modified`,
+    -- 1,237 of 1,825 `deleted`, 1 of 3,217 `added` and 0 of 83
+    -- `unmodified`. The lone `added` row is the shape the column should
+    -- never take — `_commit_added_file` passes `old_hash=None` — and
+    -- predates this writer. Nullable because that is what the common
+    -- case is.
+    old_content_hash text COLLATE "C",
     file_size    bigint,
     line_count   bigint,
     UNIQUE (commit_id, file_id)
@@ -550,20 +1018,53 @@ CREATE INDEX edit_intents_file ON edit_intents (project_id, file_path, created_a
 -- a `--limit` over the time order is what the planner should drive.
 CREATE INDEX edit_intents_recent ON edit_intents (created_at DESC, id DESC);
 
--- Three columns of forty, and that is the table's whole information
--- content rather than the usual follow-the-readers trim.
+-- Twelve columns of twenty-eight, which is what step 50 made of the
+-- three this table carried from 2026-10-24 to 2026-11-26.
 --
--- Measured 2026-10-24 over all 436 live rows: `intent`, `change_type`,
--- `scope`, `tags`, `ai_tool`, `review_status` and `confidence_level` are
--- non-NULL on ZERO rows, and `is_breaking` / `ai_assisted` are 0 on
--- every one. They are reachable only through `commit --interactive` or
--- an explicit flag, and nobody has ever passed one.
+-- It is worth recording why it changed, because the old number was not
+-- wrong when it was written and the comment that justified it was the
+-- thing that decayed. It said: `intent`, `change_type`, `scope`,
+-- `tags`, `ai_tool`, `review_status` and `confidence_level` are
+-- non-NULL on ZERO rows — measured over all 436 live rows, truthfully —
+-- so three columns were the table's whole information content and not
+-- a trim. **Re-measured 2026-11-26 over all 655 rows, that is no longer
+-- true**: row id 448 (commit 1482) carries `change_type = 'feature'`,
+-- `scope = 'zMothership2'` and `ai_tool = 'claude-code'`. One row in
+-- 655, landed through `templedb project commit`, and the three-column
+-- subset was silently dropping all three of its values. See the
+-- README's *Prose counts go stale, and so do the measurements that
+-- justify a schema*.
 --
--- The one populated column is derived: `_collect_commit_metadata` sets
--- `impact_level` from the staged file count — `'high'` above 50,
--- `'medium'` above 20, else `'low'` (410 low, 18 medium, 8 high). So the
--- table is a bucketed count, once per commit, read by nothing. Same
--- shape as `vcs log`'s `files_changed`, except stored.
+-- The new rule is step 49's, for `vcs_session_heads`: nothing in this
+-- port reads this table, so follow-the-readers has nothing to follow
+-- and the answer is **what the writer can write**. `treecommit.rs`'s
+-- `collect_commit_metadata` can reach nine fields, and those nine plus
+-- `id`, `commit_id` and `created_at` are here. A measurement of live
+-- content is what went stale; a column list derived from the writer
+-- cannot, because the writer is in this repository.
+--
+-- Still out, deliberately, and each for a different reason:
+--   breaking_change_description, migration_notes  interactive-only;
+--       the flag arm cannot reach them, so neither can this port
+--   related_issues, related_commits, risk_level, review_status
+--       parameters of `create_commit_metadata` that
+--       `_collect_commit_metadata` never supplies -- unwritable by
+--       this command on either side
+--   thirteen more  no parameter at all
+--   updated_at  neither implementation's INSERT names it; both let the
+--       live DEFAULT fill it, so carrying it would compare two
+--       DEFAULTs. `created_at` IS carried and written, because this
+--       subset declares it NOT NULL with no default.
+--
+-- `impact_level` is still the only column with content on 654 of the
+-- 655 rows, and it is still derived: `_collect_commit_metadata` bands
+-- the change count -- `'high'` above 50, `'medium'` above 20, else
+-- `'low'`. Re-measured 2026-11-26: 627 low, 20 medium, 8 high, **0
+-- critical** -- the one value the band never produces and only
+-- `--impact` can set. `is_breaking` is 0 on all 655 and `ai_assisted`
+-- is 1 on exactly one. So the table is still mostly a bucketed count
+-- read by nothing, the same shape as `vcs log`'s `files_changed` except
+-- stored; what changed is that "mostly" replaced "entirely".
 CREATE TABLE vcs_commit_metadata (
     id            bigint PRIMARY KEY,
     -- UNIQUE in the live schema and reproduced: one metadata row per
@@ -571,7 +1072,29 @@ CREATE TABLE vcs_commit_metadata (
     -- a metadata row for a pruned commit is not a state the live
     -- database can reach — the live FK is ON DELETE CASCADE.
     commit_id     bigint NOT NULL UNIQUE REFERENCES vcs_commits(id) ON DELETE CASCADE,
+    intent        text COLLATE "C",
+    -- Eight `choices` upstream, and no CHECK here. Convention 4's call:
+    -- the subset reproduces the live schema's constraints, and the live
+    -- column is a bare TEXT -- argparse is the only validator, so a
+    -- CHECK would refuse a row the live database accepts.
+    change_type   text COLLATE "C",
+    scope         text COLLATE "C",
+    -- integer, not boolean: convention 2 keeps SQLite's 1/0 as it finds
+    -- them. The live `DEFAULT 0` is not reproduced because it is dead —
+    -- `create_commit_metadata`'s Python default is `False` rather than
+    -- `None`, so every INSERT names this column. Same for
+    -- `ai_assisted`.
+    is_breaking   integer,
     impact_level  text COLLATE "C",
+    ai_assisted   integer,
+    ai_tool       text COLLATE "C",
+    confidence_level text COLLATE "C",
+    -- A JSON array as `json.dumps` renders one, stored as text on both
+    -- sides. `text` and not `jsonb`: the port compares this column
+    -- byte for byte across backends, and `jsonb` normalises whitespace
+    -- and key order — it would make `["a", "b"]` and `["a","b"]` equal,
+    -- which is exactly the difference `python_tags` exists to preserve.
+    tags          text COLLATE "C",
     created_at    text COLLATE "C" NOT NULL
 );
 
@@ -622,6 +1145,79 @@ CREATE TABLE vcs_working_state (
 CREATE INDEX vcs_working_state_staged
     ON vcs_working_state (staged_by_session_id)
     WHERE staged_by_session_id IS NOT NULL;
+
+-- The 26th table, 2026-12-13, and on the ordinary rule: a reader
+-- appeared. `status::active_merges` is `cli/commands/vcs.py`'s
+-- `_active_merges`, the one read `vcs status` makes that this port did
+-- not have, and the deferral recorded in step 62 and repeated in steps
+-- 66, 67 and 68 was this table's DDL.
+--
+-- Nine of the live twenty-three columns, which is the thinnest instance
+-- of "follow the readers" in this file so far: the SELECT names eight
+-- and the WHERE names the ninth. The fourteen left outside are the
+-- three-way merge's commit ids, the strategy, the squash flag, the
+-- plan, the session, the merge commit, `updated_at`, `completed_at`,
+-- `outcome_note` and `kind` — every one of them written by
+-- `vcs merge`, which is not ported, and read by `vcs merge-show`, which
+-- is not either.
+--
+-- The table holds **0 rows of any status** in the live file, measured
+-- 2026-12-13 and unchanged from step 62's count on 2026-12-05. That is
+-- why this is nine columns and not twenty-three, and it is also the
+-- reason the cross-backend digest cannot evidence the copy — it
+-- compares 0 against 0. See the README's step 69 for what was done
+-- instead.
+--
+-- `started_at` stays `text`, and here that is load-bearing rather than
+-- conventional. Upstream orders by `datetime(started_at)`, a SQLite
+-- function with no Postgres equivalent, so the ordering lives in Rust
+-- on both backends — `status::active_merges` sorts on
+-- `clock::julian_day_ms` and `clock::timestamp_of_ms`. A `timestamptz`
+-- here would normalise the stored value on the way in, and the two
+-- engines would then be handed two different strings to reproduce one
+-- SQLite function over.
+CREATE TABLE vcs_merges (
+    id                bigint PRIMARY KEY,
+    project_id        bigint NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    -- Branch *names*, not the `_id` columns beside them live. Upstream's
+    -- own comment is the reason and it is a good one: "the names are
+    -- denormalised on purpose: a branch can be deleted after the merge
+    -- and the record still has to read sensibly". So the renderer reads
+    -- these and never joins, and `source_branch_id` / `target_branch_id`
+    -- stay outside the subset with no FK to declare.
+    source_branch     text COLLATE "C" NOT NULL,
+    target_branch     text COLLATE "C" NOT NULL,
+    -- **The first CHECK in this file**, and it is here for the reason
+    -- the one declined on `vcs_commit_metadata.change_type` is not: that
+    -- column is a bare TEXT live and argparse is its only validator, so
+    -- a CHECK would have refused rows the live database accepts. This
+    -- column carries the constraint live, in these four values and this
+    -- order, so reproducing it refuses exactly what upstream refuses.
+    -- The read filters on two of the four; the other two are what makes
+    -- the filter a filter.
+    status            text COLLATE "C" NOT NULL DEFAULT 'in_progress'
+                        CHECK (status IN ('in_progress', 'conflicted',
+                                          'completed', 'abandoned')),
+    -- Nullable live, and the renderer's `mg['author'] or '?'` is the
+    -- only thing standing between that and a `None` on stdout.
+    author            text COLLATE "C",
+    conflict_count    bigint NOT NULL DEFAULT 0,
+    auto_merged_count bigint NOT NULL DEFAULT 0,
+    -- `NOT NULL` carried, the live `DEFAULT (datetime('now'))` not —
+    -- `checkout_snapshots.checked_out_at`'s call, and for its reason.
+    -- No timestamp column in this subset carries a default, because a
+    -- mirrored row already has a value and a copy that generated one
+    -- would be a copy of the server's clock.
+    started_at        text COLLATE "C" NOT NULL
+);
+
+-- Upstream's `idx_vcs_merges_project_status`, which is exactly the
+-- read's `WHERE`. Its second index, `idx_vcs_merges_started
+-- ON vcs_merges(started_at DESC)`, is deliberately absent: nothing here
+-- sorts on the raw column — the sort is `datetime(started_at)` and
+-- happens in Rust — so the index could only serve a query this subset
+-- does not contain.
+CREATE INDEX vcs_merges_project_status ON vcs_merges (project_id, status);
 
 CREATE TABLE entities (
     id               bigint PRIMARY KEY,
@@ -892,6 +1488,51 @@ CREATE VIEW files_with_types_view AS
     JOIN projects p    ON pf.project_id = p.id;
 
 -- ---------------------------------------------------------------------
+-- `commit_files`, the third view, added 2026-11-26 with
+-- `_detect_conflicts`.
+--
+-- This one costs the subset **no copied rows at all**. Upstream
+-- `commit_files` is already a view — over `vcs_file_states` joined to
+-- `vcs_commits`, both mirrored since steps 19 and 5 — so what arrives
+-- here is a translation of a definition rather than a table.
+--
+-- Projected to four of its eleven columns, which are the ones the
+-- conflict query names: `cf.id` (the tie-break the port adds),
+-- `cf.commit_id` (the join to `vcs_commits`), `cf.file_id` and
+-- `cf.new_content_hash` (the join predicate). Of the seven left out,
+-- one would have moved the boundary: `old_content_hash` is not in
+-- `vcs_file_states`'s projection, because nothing in either
+-- implementation selects it. Projecting to readers rather than to the
+-- view's own shape is the call `files_with_types_view` made above.
+--
+-- The `CASE` on `change_type` is preserved and is load-bearing for this
+-- reader, not decoration: a deletion's `new_content_hash` is NULL, so
+-- `ON cf.new_content_hash = fc.content_hash` cannot match a deletion
+-- row however recent its commit is. Without the `CASE` a `deleted` row
+-- that still carries a `content_hash` — which the live table permits —
+-- could become the commit a conflict names.
+--
+-- The `JOIN vcs_commits` is kept even though no projected column comes
+-- from it, because it is a filter: a `vcs_file_states` row whose commit
+-- does not resolve produces no row here. 0 of the 7,197 live rows
+-- dangle, so the join is reproduced for parity rather than exercised by
+-- the data.
+--
+-- No `COLLATE "C"` is added. `new_content_hash` is a `CASE` over a
+-- column that already carries the clause and a NULL, which Postgres
+-- resolves to the column's collation; the other three are bigints.
+-- ---------------------------------------------------------------------
+
+CREATE VIEW commit_files AS
+    SELECT v.id        AS id,
+           v.commit_id AS commit_id,
+           v.file_id   AS file_id,
+           CASE WHEN v.change_type = 'deleted' THEN NULL
+                ELSE v.content_hash END AS new_content_hash
+    FROM vcs_file_states v
+    JOIN vcs_commits c ON c.id = v.commit_id;
+
+-- ---------------------------------------------------------------------
 -- NOT TRANSLATED, AND NOT NEEDED: `file_contents_fts`.
 --
 -- The FTS5 virtual table that used to back `search content` has no
@@ -935,9 +1576,36 @@ CREATE VIEW files_with_types_view AS
 -- in `mirror.rs`. Getting this wrong is loud rather than silent, which
 -- is the one merciful thing about it.
 --
--- Six tables: what `file set` and `vcs commit-staged` insert into. The
--- rest of the subset keeps following the readers.
+-- What `file set`, `vcs commit-staged`, `file retype --apply` and
+-- `templedb commit <slug> <dir>` insert into. The rest of the subset
+-- keeps following the readers.
+--
+-- No count in that sentence. It said "Nine tables" while the list below
+-- held eleven, which is the README's *Prose counts go stale* in this
+-- file: `mirror.rs`'s own copy of the list dropped its count on
+-- 2026-11-26 for exactly this reason and this half did not follow.
+-- `the_identity_tables_are_exactly_the_ones_the_ddl_declares` checks
+-- the list against `IDENTITY_TABLES` and neither against a numeral.
+--
+-- The claim above that getting this wrong is loud rather than silent
+-- was tested on 2026-11-26 and held. `vcs_branches` was left off this
+-- list when the commit row landed, and the engine answered with
+-- `null value in column "id" of relation "vcs_branches" violates
+-- not-null constraint` on the one write that reaches the bootstrap arm
+-- — a NOT NULL failure naming the column, at the statement, rather
+-- than a wrong answer anywhere.
 ALTER TABLE project_files
+    ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
+-- `file_types` joined on 2026-11-19 with `file retype --apply`. Its
+-- create arm is the only insert in this port whose key the *classifier*
+-- chooses — one row per `type_name` the scanner can emit and
+-- `file_types` does not hold, which is exactly one name today
+-- (`kubernetes`, from `k8s\.ya?ml$`, entry 112 of 179). Measured
+-- 2026-11-19 against CPython's `importer.scanner`: 164 distinct names
+-- the classifier can return against 188 rows in the table, and one
+-- name missing. So the arm is reachable and nothing on the live
+-- database reaches it.
+ALTER TABLE file_types
     ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
 ALTER TABLE file_contents
     ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
@@ -960,12 +1628,72 @@ ALTER TABLE vcs_commits
     ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
 ALTER TABLE vcs_file_states
     ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
+-- `vcs_session_heads` joined on 2026-11-26 with the commit row of
+-- `templedb commit <slug> <dir>`. The first entry here whose table
+-- arrived in this file already needing the clause: every entry above it
+-- was a reader's table that a later write promoted, and this one has no
+-- reader outside the block that writes it. `vcs_commit_metadata` at the
+-- bottom of the list is the second, which is why this says "first"
+-- rather than "only" — it said "the only one of these eight" for one
+-- day, and a count of its own siblings is exactly the kind of number
+-- the README's *Prose counts go stale* says not to write.
+ALTER TABLE vcs_session_heads
+    ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
+-- `vcs_branches` joined the same day and for the same command's sake,
+-- through a path that is easy to miss: the commit row does not write a
+-- branch, it *resolves* one — and `get_or_create_branch`'s second half
+-- is an INSERT. 7 of the 26 live projects have no branch row, so the
+-- arm is a quarter of the fleet away rather than theoretical.
+ALTER TABLE vcs_branches
+    ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
 -- `vcs_working_state` joined on 2026-10-27 with `file set`'s
 -- auto-stage, which is the write that closes the loop: this table is
 -- what `vcs commit-staged` above selects from, so until something could
 -- insert here the two halves were verified one at a time with a SQL
 -- fixture standing in for the first.
 ALTER TABLE vcs_working_state
+    ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
+-- `vcs_commit_metadata` joined on 2026-11-26 with step 50's metadata
+-- block, the second of this command's writers to need the clause and
+-- the one step 48 predicted would. Like `vcs_session_heads` above it,
+-- its table arrived in this file with no reader at all — so the clause
+-- is here because `create_commit_metadata`'s INSERT names no `id` and
+-- takes it back with `RETURNING`, which is the only reason any entry in
+-- this list is an entry.
+ALTER TABLE vcs_commit_metadata
+    ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
+-- `checkout_snapshots` joined on 2026-11-29 with step 53's snapshot
+-- refresh, exactly as this file predicted when the table arrived three
+-- days earlier for `_detect_conflicts` to read.
+--
+-- The one entry here that is not merely "the INSERT names no id". Every
+-- other member of this list inserts rows that did not exist;
+-- `record_snapshot` is an `INSERT OR REPLACE` and most of its live
+-- traffic *replaces* — so the identity is what supplies the **new** id
+-- that REPLACE's delete-and-insert demands, and the port's DELETE +
+-- INSERT spelling is the only one that reproduces it. See the table.
+ALTER TABLE checkout_snapshots
+    ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
+-- `checkouts` joined on 2026-11-29 with step 55's `create_or_update`,
+-- which is the prediction `write_parity.rs`'s fixture helper wrote down
+-- when step 53 took its sibling: "`checkouts.id` is not an identity
+-- column in the subset — only `checkout_snapshots` is, of this pair".
+-- That is the third prediction in this file to come true at the step
+-- that needed it, after `vcs_commit_metadata` and `checkout_snapshots`.
+--
+-- Back to "the INSERT names no id", unlike the entry above it. Upstream
+-- is an `ON CONFLICT DO UPDATE` and this port's is the same statement,
+-- so the id is stable across the update branch and generated only on
+-- the insert branch — which is the opposite of `record_snapshot` one
+-- table over and is the whole of why the two writers are spelled
+-- differently. Upstream's own comment is the authority: the previous
+-- `INSERT OR REPLACE` here "silently reset last_sync_at to NULL" and
+-- "orphaned every checkout_snapshots row pointing at the old
+-- checkout_id" — 41 of 103 rows and 700 orphans by 2026-09-24 — and
+-- `DO UPDATE` was the fix. A port that reached for REPLACE because the
+-- neighbouring writer uses it would be reproducing the bug upstream
+-- removed.
+ALTER TABLE checkouts
     ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
 
 COMMIT;

@@ -60,11 +60,29 @@
 //! correctness.
 //!
 //! **Text containing neither character is returned untouched**, as the
-//! same allocation-free [`Cow::Borrowed`]. That is 4,715 of the 4,718
-//! text rows: three rows have different bytes in the mirror and the
-//! rest are byte-identical, which keeps this off the hot path and keeps
-//! the blast radius of a mistake down to rows that contain control
-//! characters.
+//! same allocation-free [`Cow::Borrowed`]. That is **8,093 of the 8,096
+//! text rows**, recounted 2026-12-19. Three rows have different bytes in
+//! the mirror and the rest are byte-identical, which keeps this off the
+//! hot path and keeps the blast radius of a mistake down to rows that
+//! contain control characters.
+//!
+//! **Read the numerator and not the denominator.** The three affected
+//! rows are the figure worth carrying and the total is the figure that
+//! decays, and the two have now been measured three times:
+//!
+//! | counted | text rows | affected |
+//! |---|---|---|
+//! | an earlier step | 4,718 | 3 |
+//! | 2026-12-18 | 7,938 | 3 |
+//! | 2026-12-19 | 8,096 | 3 |
+//!
+//! The corpus has not quite doubled and then moved 2.0% in a single day
+//! — 7,938 to 8,096 is 158 rows between two consecutive recounts — while
+//! **the affected rows are the same three `hash_sha256` values
+//! throughout**: the 1 row with U+0000 and 2 with U+0001 above. Two of
+//! them are reachable by `search content` — `search.rs` is where that
+//! matters. Anyone reusing the total should recount it; *prose counts go
+//! stale* and this one went stale inside a day of being written.
 
 use std::borrow::Cow;
 

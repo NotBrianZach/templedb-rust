@@ -69,6 +69,28 @@
 //! [`the_counting_rule_is_the_attribute_alone_on_its_line`] has a
 //! mention in it.
 //!
+//! # The second artifact this reads, since 2026-11-27
+//!
+//! The justfile, for one question the README cannot answer about itself:
+//! does the gate actually run the tests this file counts?
+//!
+//! It did not, for the length of one draft. Step 51 added
+//! `schema_subset.rs` — six tests, one of them the subset assertion the
+//! whole step existed for — and wired it into nothing. `cargo test`
+//! skips an `#[ignore]`d test by definition, `nix flake check` has no
+//! live database to point it at, and no recipe named the target. Every
+//! check in the repository was green, this file counted the six tests
+//! correctly, the README described them accurately, and the assertion
+//! ran zero times.
+//!
+//! So [`every_ignored_test_target_is_run_by_a_gate_recipe`] parses the
+//! justfile and fails if a target holding an `#[ignore]`d test is not
+//! reachable from `check-all` by a recipe that passes `--ignored`.
+//! Counting a test and running it are different claims, and this file
+//! now makes both. The same argument as the section above: parse the
+//! authoritative artifact, which for "what does the gate run" is the
+//! justfile and not a list kept here.
+//!
 //! # What this still does not check
 //!
 //! The weaker claim, stated here rather than left to be inferred from a
@@ -116,6 +138,16 @@ enum Of {
     AllIn(&'static [&'static str]),
     /// Only the `#[ignore]`d ones in these targets.
     IgnoredIn(&'static [&'static str]),
+    /// The ones these targets run by default: tests less `#[ignore]`d.
+    ///
+    /// Added by step 51 for `schema_subset`, which is the first target
+    /// in [`BREAKDOWN`] holding both kinds. The breakdown's numbers have
+    /// to sum to [`Of::DefaultRun`], so a breakdown entry for a target
+    /// with an `#[ignore]`d test cannot be `AllIn` — it would claim a
+    /// number one larger than the figure it is a part of, and
+    /// `the_readme_breakdown_sums_to_its_own_total` would fail with the
+    /// README as the suspect rather than the variant.
+    RunIn(&'static [&'static str]),
 }
 
 /// One number in the README, and what the tree says it should be.
@@ -136,7 +168,7 @@ const CLI: &str = "templedb-cli";
 /// The total: every test `cargo test` runs without `--ignored`.
 const TOTAL: &str = " tests run by `cargo test`";
 
-/// The four anchors that must add up to [`TOTAL`], in the order the
+/// The anchors that must add up to [`TOTAL`], in the order the
 /// sentence states them.
 ///
 /// Named separately because they have a second job: *as prose* they are
@@ -144,11 +176,63 @@ const TOTAL: &str = " tests run by `cargo test`";
 /// consistent that way and stale against the tree; step 31's was
 /// current in the total and stale in the parts. The two checks catch
 /// different halves and neither subsumes the other.
+///
+/// Five since step 51, which added `tests/schema_subset.rs`. It is in
+/// the breakdown rather than only in `CLAIMS` because its five
+/// hermetic tests run in the default pass, and a breakdown that omits
+/// a target which runs is a breakdown that stops summing.
+///
+/// Six since step 60, and `tests/staged_parity.rs` is the sharp case
+/// for that rule: two of its three tests are `#[ignore]`d and the
+/// third is not, so a target whose *point* is an oracle still
+/// contributes one to the default run. Leaving it out of the breakdown
+/// and putting it only in `CLAIMS` would have made the sum wrong by
+/// exactly one — the quietest way for this check to stop working.
+///
+/// Seven since step 61, which is the same shape again at two rather
+/// than one: `tests/message_parity.rs` holds three `#[ignore]`d
+/// comparisons and two hermetic tests, and both of the hermetic ones
+/// run in the default pass.
+///
+/// Eight since step 62, and `tests/status_parity.rs` is the fourth in a
+/// row to arrive this way — an oracle target whose case-name check is
+/// hermetic. The rule is now old enough to state as a rule rather than
+/// re-derive per target: **a target holding any non-`#[ignore]`d test
+/// belongs in this list**, whatever the target is for, because the
+/// breakdown has to sum to the default run and a `CLAIMS`-only entry
+/// leaves the sum short by exactly the hermetic ones.
+///
+/// Nine since step 66, which is the fifth in a row to arrive the way
+/// the rule above predicts, and the first whose `#[ignore]` reason is
+/// two things at once — `templedb` on PATH *and* a Postgres. The rule
+/// did not have to be re-derived for it, which is the first evidence
+/// that stating it as a rule was worth more than the four
+/// re-derivations that preceded it.
+///
+/// **Ten since step 74, and this comment did not say so until step 77**
+/// — `tests/doctor_parity.rs` is in the list below and nothing added a
+/// paragraph for it, so the running count here was one short of the
+/// array it describes for three days. Counted on 2026-12-17 rather than
+/// incremented. That is the same failure this file exists to catch, in
+/// the file that catches it, and it is unreachable by the mechanism:
+/// `every_readme_count_matches_what_the_source_holds` checks numerals
+/// in README.md against the source, and these are spelled-out words in
+/// a doc comment. Eleven since step 77, which adds
+/// `tests/backend_parity.rs` — the sixth arrival the rule above
+/// predicts, and the first where the target already existed and gained
+/// its first hermetic test rather than arriving with one.
 const BREAKDOWN: &[&str] = &[
     " in `templedb-db`'s library",
     " in `templedb-cli`'s,",
     " in `tests/sweep_coverage.rs`",
     " in `tests/gate_counts.rs`",
+    " in `tests/schema_subset.rs`",
+    " in `tests/staged_parity.rs`",
+    " in `tests/message_parity.rs`",
+    " in `tests/status_parity.rs`",
+    " in `tests/gate_parity.rs`",
+    " in `tests/doctor_parity.rs`",
+    " in `tests/backend_parity.rs`",
 ];
 
 /// Every present-tense count in README.md that is a function of this
@@ -180,10 +264,92 @@ const CLAIMS: &[Claim] = &[
         side: Side::Before,
         of: Of::AllIn(&["gate_counts"]),
     },
+    // Step 51. `RunIn` rather than `AllIn` because the target's sixth
+    // test needs the live database: the breakdown has to sum to the
+    // default run, so this entry counts five and the `IgnoredIn` one
+    // below counts the sixth. The first target here counted two ways.
+    Claim {
+        anchor: BREAKDOWN[4],
+        side: Side::Before,
+        of: Of::RunIn(&["schema_subset"]),
+    },
+    // Step 60, and `RunIn` for the same reason the entry above is:
+    // this target's other two tests need `templedb` on PATH, so the
+    // breakdown counts the one that runs and the `IgnoredIn` entry
+    // below counts the pair that does not.
+    Claim {
+        anchor: BREAKDOWN[5],
+        side: Side::Before,
+        of: Of::RunIn(&["staged_parity"]),
+    },
+    // Step 61. `RunIn` for the two entries above's reason, and it is
+    // the first breakdown entry worth more than one: this target's two
+    // hermetic tests both run by default, so an `AllIn` here would
+    // claim five against a part that is two.
+    Claim {
+        anchor: BREAKDOWN[6],
+        side: Side::Before,
+        of: Of::RunIn(&["message_parity"]),
+    },
+    // Step 62. `RunIn` for the three entries above's reason: this
+    // target's other four tests drive CPython and the fifth asks
+    // whether its fifteen case names are fifteen. Three and twelve
+    // until step 63 added the key-set arm and three cases.
+    Claim {
+        anchor: BREAKDOWN[7],
+        side: Side::Before,
+        of: Of::RunIn(&["status_parity"]),
+    },
+    // Step 66. `RunIn` for the four entries above's reason: this
+    // target's other two tests drive a binary against a binary and the
+    // third asks whether its five arm names are five.
+    Claim {
+        anchor: BREAKDOWN[8],
+        side: Side::Before,
+        of: Of::RunIn(&["gate_parity"]),
+    },
+    // Step 74, the sixth in a row to arrive the way the rule above
+    // predicts and the second to need `RunIn` for *two* hermetic tests
+    // rather than one: the case-name check and the one asserting that
+    // the five `RETIRED` names really are absent from the roster.
+    Claim {
+        anchor: BREAKDOWN[9],
+        side: Side::Before,
+        of: Of::RunIn(&["doctor_parity"]),
+    },
+    // Step 77, and the first entry here whose target was already in
+    // `CLAIMS` under a different anchor. `backend_parity.rs` has been
+    // counted by the Postgres `IgnoredIn` claim since step 75; what is
+    // new is that it now holds one test that is **not** `#[ignore]`d —
+    // the guard asserting each `membership` case reaches the bucket its
+    // table claims, which needs no server because `bucket_for` is
+    // arithmetic. So the rule above fires for a target that did not
+    // arrive, and the two claims count the same file without
+    // overlapping: `RunIn` sees the one hermetic test and `IgnoredIn`
+    // sees the six beside it.
+    Claim {
+        anchor: BREAKDOWN[10],
+        side: Side::Before,
+        of: Of::RunIn(&["backend_parity"]),
+    },
+    // Step 62 adds `status_parity` here rather than to the `installed
+    // templedb` anchor below, and the distinction is the one the README
+    // prose draws: that anchor is about the shipping **binary**, and
+    // this oracle runs the interpreter over the `templedb` **package**,
+    // exactly as `classify_parity` and `tree_parity` do. Grouping it
+    // with the binaries would have made the README say `templedb` and
+    // mean two different things in two sentences.
     Claim {
         anchor: " more are `#[ignore]`d because they need `python3`",
         side: Side::Before,
-        of: Of::IgnoredIn(&["difflib_parity", "clock_parity", "classify_parity"]),
+        of: Of::IgnoredIn(&[
+            "difflib_parity",
+            "clock_parity",
+            "classify_parity",
+            "tree_parity",
+            "status_parity",
+            "roster_parity",
+        ]),
     },
     Claim {
         anchor: " drive CPython's `difflib`",
@@ -204,10 +370,108 @@ const CLAIMS: &[Claim] = &[
         side: Side::Before,
         of: Of::AllIn(&["classify_parity"]),
     },
+    // The fourth oracle, 2026-11-21. Anchored on `FileScanner` rather
+    // than on `importer.scanner` a second time, because `locate`
+    // insists an anchor names exactly one place and the two oracles
+    // import from the same module — the class is what distinguishes
+    // the tables from the walk.
+    Claim {
+        anchor: " drive CPython's `FileScanner`",
+        side: Side::Before,
+        of: Of::AllIn(&["tree_parity"]),
+    },
+    // The fifth interpreter oracle, 2026-12-05, and the first entry in
+    // this sub-enumeration that cannot be `AllIn`. `status_parity.rs`'s
+    // case-name test is hermetic, so `AllIn` would claim 5 against a
+    // part of the 52 that is 4, and the README's own 3 + 3 + 3 + 39 + 4
+    // would stop adding up — the same trap `RunIn` exists for, one
+    // enumeration down. Anchored on the service class rather than on
+    // the method, because `get_status` is named all over the prose
+    // above `## Porting order` and `locate` insists on exactly one hit.
+    Claim {
+        anchor: " drive CPython's `VCSService`",
+        side: Side::Before,
+        of: Of::IgnoredIn(&["status_parity"]),
+    },
+    // The sixth interpreter oracle, 2026-12-15, and the only one in the
+    // family that reads no database — `EntityCommands().CHECK_NAMES` is
+    // a list of string literals and upstream's own comment says the
+    // property exists so `summary` can have the roster "without
+    // constructing the bound methods or touching the database".
+    // `IgnoredIn` and not `AllIn` only because every test in the target
+    // is `#[ignore]`d, which also keeps it out of `BREAKDOWN`: there is
+    // no hermetic test here to make the default run's sum short.
+    //
+    // Anchored on the class and not on `cli.commands.entity`, for
+    // `FileScanner`'s reason one family over: `locate` insists an
+    // anchor names exactly one place, and the module is named in the
+    // doctor prose above `## Porting order` as well.
+    Claim {
+        anchor: " drive CPython's `EntityCommands`",
+        side: Side::Before,
+        of: Of::IgnoredIn(&["roster_parity"]),
+    },
+    // Two targets since step 75, counted through one anchor, which is
+    // the same call `staged_parity` and `message_parity` made below:
+    // the `#[ignore]` *reason* is what this claim is about and both
+    // have exactly the one reason — a server, no interpreter and no
+    // installed binary. `backend_parity.rs` is not a write test and the
+    // README sentence says so in a clause rather than in a second
+    // number, because a second anchor would make the prose state the
+    // same reason twice and `locate` would then be guarding a
+    // distinction that is not there.
+    //
+    // `IgnoredIn` and not `AllIn` for `roster_parity`'s reason above:
+    // every test in the new target is `#[ignore]`d, which also keeps it
+    // out of `BREAKDOWN` — there is no hermetic test there to make the
+    // default run's sum short.
     Claim {
         anchor: " more are `#[ignore]`d because they need a Postgres",
         side: Side::Before,
-        of: Of::IgnoredIn(&["write_parity"]),
+        of: Of::IgnoredIn(&["write_parity", "backend_parity"]),
+    },
+    // Step 51, and the first `#[ignore]` reason here that is neither an
+    // interpreter nor a Postgres: the live SQLite file, as the reference
+    // schema rather than as data.
+    Claim {
+        anchor: " more is `#[ignore]`d because it needs the live database",
+        side: Side::Before,
+        of: Of::IgnoredIn(&["schema_subset"]),
+    },
+    // Step 60. The fourth distinct `#[ignore]` reason in this tree and
+    // the first that is a *binary* rather than a runtime: the oracle
+    // diffs the two shipping executables against each other, so it
+    // needs the installed `templedb` on PATH and not the package the
+    // interpreter oracles import.
+    //
+    // Two targets since step 61, counted through one anchor rather
+    // than two, because the `#[ignore]` *reason* is what this claim is
+    // about and both have the same one. A second anchor would make the
+    // README state the same fact twice and `locate` would then be
+    // guarding a distinction that is not there.
+    // Three targets since step 74, still counted through one anchor.
+    // `doctor_parity` belongs here rather than beside `status_parity`'s
+    // `VCSService` anchor for the distinction the README prose draws and
+    // this comment's second paragraph names: the reference is the
+    // shipping `templedb` **binary**, invoked as `summary`, not the
+    // `templedb` package imported by an interpreter.
+    Claim {
+        anchor: " more are `#[ignore]`d because they need the installed `templedb`",
+        side: Side::Before,
+        of: Of::IgnoredIn(&["staged_parity", "message_parity", "doctor_parity"]),
+    },
+    // Step 66, and a fifth distinct `#[ignore]` reason rather than a
+    // third target under the anchor above, because the reason really is
+    // different: this one needs the shipping `templedb` AND a running
+    // server, and it needs both for the same sentence's reason — the
+    // port's `commit` binary cannot read SQLite, so the two sides of the
+    // comparison sit on two engines. Folding it into either neighbour
+    // would make the README state a reason that is half of this target's
+    // and `locate` would be guarding a distinction that is not there.
+    Claim {
+        anchor: " more are `#[ignore]`d because they need both at once",
+        side: Side::Before,
+        of: Of::IgnoredIn(&["gate_parity"]),
     },
     // --- the Checks section's split table -----------------------------
     //
@@ -431,6 +695,13 @@ fn measured(by_target: &BTreeMap<String, Counts>, of: Of) -> usize {
         Of::DefaultRun => by_target.values().map(|c| c.tests - c.ignored).sum(),
         Of::AllIn(targets) => targets.iter().map(|t| get(t).tests).sum(),
         Of::IgnoredIn(targets) => targets.iter().map(|t| get(t).ignored).sum(),
+        Of::RunIn(targets) => targets
+            .iter()
+            .map(|t| {
+                let c = get(t);
+                c.tests - c.ignored
+            })
+            .sum(),
     }
 }
 
@@ -496,6 +767,181 @@ fn the_readme_breakdown_sums_to_its_own_total() {
     );
 }
 
+/// One recipe: what it depends on, and the commands it runs.
+struct Recipe {
+    deps: Vec<String>,
+    /// Logical lines — a trailing `\` joins the next one, as the shell
+    /// `just` hands the body to would.
+    lines: Vec<String>,
+}
+
+/// The justfile, as recipe name to [`Recipe`].
+///
+/// A deliberately small parser, and the two rules are the whole of it: a
+/// recipe header is a line starting in column 0 that holds a `:` and is
+/// not an assignment (`PGDATA := ...`), and a body line is an indented
+/// line after one. Comments sit in column 0 and start with `#`, so they
+/// are neither.
+///
+/// Parameters on the left of the `:` — `sweep-backends PGURL:` — are
+/// dropped, because nothing here cares what a recipe takes, only what
+/// it runs and what it depends on.
+///
+/// **Per line, not per recipe**, and that is the whole reason this
+/// function exists rather than a `contains` over the file. Sabotage-
+/// testing the test below with the body held as one blob found it
+/// green after `--ignored` was deleted from one of `oracle`'s four
+/// lines: the other three still carried the flag and every target
+/// named anywhere in the recipe was credited. A recipe is as many
+/// commands as it has lines and each has to carry its own flag.
+fn justfile_recipes() -> BTreeMap<String, Recipe> {
+    let path = Path::new(ROOT).join("justfile");
+    let text = read(&path);
+    let mut out: BTreeMap<String, Recipe> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        if line.starts_with([' ', '\t']) {
+            if let Some(name) = &current {
+                let lines = &mut out.get_mut(name).expect("the recipe just inserted").lines;
+                let trimmed = line.trim();
+                // A continuation of the line before it, which is how
+                // `write-test` puts its environment variable and its
+                // `cargo test` on two source lines and one command.
+                match lines.last_mut() {
+                    Some(prev) if prev.ends_with('\\') => {
+                        prev.pop();
+                        prev.push(' ');
+                        prev.push_str(trimmed);
+                    }
+                    _ => lines.push(trimmed.to_string()),
+                }
+            }
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || !trimmed.contains(':') {
+            continue;
+        }
+        if trimmed.contains(":=") {
+            current = None;
+            continue;
+        }
+        let (head, deps) = trimmed.split_once(':').expect("a `:` checked for above");
+        let Some(name) = head.split_whitespace().next() else {
+            continue;
+        };
+        let deps = deps
+            .split_whitespace()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>();
+        out.insert(
+            name.to_string(),
+            Recipe {
+                deps,
+                lines: Vec::new(),
+            },
+        );
+        current = Some(name.to_string());
+    }
+    assert!(
+        out.len() > 10,
+        "{} recipes parsed out of the justfile, which is too few to be this one — \
+         the parser is broken, not the gate",
+        out.len()
+    );
+    out
+}
+
+/// Every recipe `just check-all` reaches, itself included.
+fn reachable_from(recipes: &BTreeMap<String, Recipe>, root: &str) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut stack = vec![root.to_string()];
+    while let Some(name) = stack.pop() {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name.clone());
+        if let Some(recipe) = recipes.get(&name) {
+            stack.extend(recipe.deps.iter().cloned());
+        }
+    }
+    seen
+}
+
+/// Every target holding an `#[ignore]`d test is actually run by the gate.
+///
+/// The hole step 51 fell into, which is why this exists and why it is
+/// here rather than in a comment. `schema_subset.rs` landed written,
+/// documented in three places and invoked by nothing: `cargo test` skips
+/// an `#[ignore]` by definition, `nix flake check` has no live database
+/// to point it at, and no `just` recipe named the target. Every other
+/// check in this repository was green and the one assertion the step
+/// existed for never ran once.
+///
+/// That is the same shape as the gap `sweep_coverage.rs` closes one
+/// layer up and the same one this file's own module doc opens with — a
+/// check that exists and is not wired in checks nothing — and it is the
+/// third instance. So it gets a test rather than a third paragraph.
+///
+/// Reachability from `check-all` rather than the mere existence of a
+/// recipe, because a recipe nobody calls is the same defect spelled
+/// differently. `check-all` is the root because it is the recipe the
+/// justfile says to point CI at.
+#[test]
+fn every_ignored_test_target_is_run_by_a_gate_recipe() {
+    let recipes = justfile_recipes();
+    let gate = reachable_from(&recipes, "check-all");
+    assert!(
+        gate.contains(&"test".to_string()),
+        "`check-all` does not reach `test`, so this test's own root is wrong: {gate:?}"
+    );
+
+    // A target is run with `--ignored` if some reachable recipe has a
+    // command naming it after `--test` *and* passing `--ignored` on that
+    // same command. Per command rather than per recipe — see the parser's
+    // doc for the sabotage run that made the difference matter.
+    let mut run = Vec::new();
+    for name in &gate {
+        let Some(recipe) = recipes.get(name) else {
+            continue;
+        };
+        for command in &recipe.lines {
+            if !command.contains("--ignored") {
+                continue;
+            }
+            let mut rest = command.as_str();
+            while let Some(at) = rest.find("--test") {
+                rest = &rest[at + "--test".len()..];
+                // `--test foo` and not `--test-threads=1`, which
+                // `write-test` passes on the same command as its
+                // `--test write_parity` and which would otherwise be
+                // collected as a target name.
+                if !rest.starts_with([' ', '\t']) {
+                    continue;
+                }
+                if let Some(target) = rest.split_whitespace().next() {
+                    run.push(target.to_string());
+                }
+            }
+        }
+    }
+
+    let unrun: Vec<String> = counts_by_target()
+        .iter()
+        .filter(|(target, counts)| counts.ignored > 0 && !run.contains(target))
+        .map(|(target, counts)| format!("{target} ({} ignored)", counts.ignored))
+        .collect();
+    assert!(
+        unrun.is_empty(),
+        "these targets hold `#[ignore]`d tests that no recipe reachable from \
+         `just check-all` runs: {unrun:?}.\n\
+         An `#[ignore]`d test is skipped by `cargo test` by definition, so a \
+         recipe passing `--ignored` is the only thing that ever runs it. Add one \
+         and depend on it from `check` or `check-all`, or the test is prose.\n\
+         Recipes that do run `--ignored` targets: {run:?}"
+    );
+}
+
 /// Every target in the tree is counted by some claim.
 ///
 /// The direction an exemption list cannot check by being consulted, and
@@ -508,7 +954,9 @@ fn no_test_target_is_unaccounted_for() {
     let mut named = Vec::new();
     for claim in CLAIMS {
         match claim.of {
-            Of::AllIn(targets) | Of::IgnoredIn(targets) => named.extend_from_slice(targets),
+            Of::AllIn(targets) | Of::IgnoredIn(targets) | Of::RunIn(targets) => {
+                named.extend_from_slice(targets)
+            }
             Of::DefaultRun => {}
         }
     }
@@ -542,6 +990,54 @@ fn the_source_walk_finds_both_crates_and_every_integration_target() {
         "write_parity",
         "difflib_parity",
         "clock_parity",
+        // Both oracles that need the installed `templedb` package.
+        // `classify_parity` was missing from this list from the day it
+        // landed — harmlessly, because `no_test_target_is_unaccounted_for`
+        // catches a new target through CLAIMS instead, which is how
+        // step 38 found out it had to add one. Completed here rather
+        // than left at eight of nine, since the list's whole content is
+        // that it is exhaustive.
+        "classify_parity",
+        "tree_parity",
+        // Step 51. Added with the target rather than left for
+        // `no_test_target_is_unaccounted_for` to catch, which is the
+        // lesson the `classify_parity` comment above records.
+        "schema_subset",
+        // Both binary-against-binary oracles, 2026-12-04. Step 60's
+        // was missing from this list from the day it landed — the
+        // `classify_parity` lesson two entries up, repeated at the
+        // next target rather than learned — and step 61 noticed it
+        // only by adding its own. Completed in one edit, because a
+        // list whose whole content is that it is exhaustive is worth
+        // nothing at nine of eleven.
+        "staged_parity",
+        "message_parity",
+        // Step 62, added with the target and not after it. Three steps
+        // running have now had to repair this list instead of
+        // extending it; the `classify_parity` note above is the first
+        // telling and the `staged_parity` note the second.
+        "status_parity",
+        // Step 66's `gate_parity` and step 73's `roster_parity` were
+        // both missing from here from the day they landed, and step
+        // 74's `doctor_parity` found them by adding itself. **Four
+        // repairs now against two clean extensions**, and the three
+        // comments above each predicted the next one and did not
+        // prevent it, so the honest reading is that a hand-written list
+        // nothing fails over is not maintained by being commented —
+        // which is this repository's *an anchor with no claim* at the
+        // level of a whole list rather than a numeral.
+        //
+        // Left hand-written anyway, and the reason is the direction of
+        // the failure. The list is a floor on what the *walk* finds, so
+        // deriving it from the walk would make it a tautology; the
+        // thing it guards against is a parser change that silently
+        // stops seeing a crate or a file, and only a name written down
+        // somewhere else can catch that. A list that rots towards being
+        // incomplete under-claims, which is the safe direction — unlike
+        // a count, which rots towards being wrong.
+        "gate_parity",
+        "roster_parity",
+        "doctor_parity",
     ] {
         let counts = by_target
             .get(expected)

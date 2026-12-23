@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
+use std::collections::BTreeSet;
 use std::io::Write;
 use templedb_db::{Direction, ProjectLookup, SnapshotBody};
 
@@ -153,6 +154,164 @@ enum Command {
         /// `compare_counts`.
         #[arg(long, conflicts_with = "create_schema")]
         check: bool,
+    },
+    /// Administration — the one subcommand of it this port has.
+    ///
+    /// A family with a single leaf, which is how `doctor` is shaped here
+    /// too: `admin` upstream has ten subcommands and nine of them
+    /// (`status`, `which`, `db`, `cache`, `schema`, `bootstrap`,
+    /// `gitserver`, `checkout-forget`, `lock-checkouts`) are unported.
+    /// The family exists rather than a top-level `checkout-gc` because
+    /// the name a user types has to be the name upstream takes.
+    Admin {
+        #[command(subcommand)]
+        cmd: AdminCmd,
+    },
+    /// Write a project's active files to a directory, as
+    /// `materialize_from_db` does.
+    ///
+    /// **The first tree-writing command in this port**, 2026-11-29, and
+    /// the first command here whose library half landed two steps before
+    /// its surface did: `materialize.rs`'s plan was diffed against
+    /// CPython's in step 46 and its *effect* in step 47 — two trees in
+    /// two `HOME`s, materialised by each implementation and compared
+    /// entry for entry on path, permission word, bytes and symlink
+    /// target, plus what `git` recorded for each. It had no caller but
+    /// its own tests for four steps.
+    ///
+    /// Not a port of a Python *command*: upstream has no
+    /// `templedb materialize`. `materialize_from_db` is a service method
+    /// with five callers — `publish run`, `project checkout`, `nixos`,
+    /// `deploy_ops` and `new_machine` — none of them ported. So this is
+    /// the fourth command here with no counterpart, after `mirror`,
+    /// `state` and `vcs commit-staged`, and it is in
+    /// `sweep_coverage.rs`'s allow-list for that reason.
+    ///
+    /// **`--root` is required and the canonical path is refused.** The
+    /// tree-layer design document's standing restriction is scratch
+    /// trees only until cutover: the canonical checkouts are what
+    /// `git-daemon` serves and what flake pins read, so a wrong run
+    /// there is a bad deploy rather than a bad test. The refusal names
+    /// the path it declined so the restriction is visible rather than
+    /// implied.
+    Materialize {
+        /// Project name or slug. Fuzzy, as everywhere but `search`.
+        project: String,
+        /// Directory to write. Required, and may not be the project's
+        /// canonical checkout.
+        #[arg(long, value_name = "DIR")]
+        root: String,
+        /// Print the plan and write nothing.
+        ///
+        /// The whole command as a read, and the form the sweep can
+        /// cover: `plan_for` is the function step 46 pinned against
+        /// CPython's `materialize_from_db` before any of it ran.
+        #[arg(long)]
+        dry_run: bool,
+        /// Write even though the tree disagrees with the database.
+        ///
+        /// Upstream's `force=True`, which `publish run` passes and
+        /// nothing else does. Without it a tree holding edits the
+        /// database does not have is refused with the conflicting paths
+        /// listed, which is the guard that makes this safe to point at
+        /// a workspace by mistake.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Commit a workspace directory back into the database.
+    ///
+    /// **The eleventh write**, 2026-12-02, and the one this port built
+    /// in six pieces before giving it a surface: the decision half
+    /// (`conflict.rs`, step 48 — the change report, the mass-deletion
+    /// and mojibake refusals, `_detect_conflicts` and the strategy
+    /// branch) over the scan (`scan.rs`, step 42), then the five blocks
+    /// of the transaction (steps 49, 50, 52, 53) and its success lines
+    /// (step 54). Nothing here is new behaviour; what is new is that
+    /// the behaviour is reachable.
+    ///
+    /// Python's `templedb commit <slug> <dir>`, which is a top-level
+    /// alias for `project commit` with a *narrower* flag surface —
+    /// `cli/__init__.py` declares it separately and gives it none of
+    /// the nine metadata options. This reproduces the top-level one,
+    /// flag for flag. Upstream's own comment on that registration says
+    /// why the distinction matters: "Three parsers declare this command
+    /// … so an option added to one of the other two is invisible from
+    /// the top level, which is how -F reached `vcs commit` and not this
+    /// one."
+    ///
+    /// **The slug is exact, not fuzzy**, which is the one place this
+    /// port's usual write-side strictness costs nothing: upstream's
+    /// `commit()` calls `get_by_slug` and fuzzy-matches nowhere.
+    ///
+    /// **stdout is the commit hash and nothing else**, where upstream
+    /// prints three labelled lines. The counts, the row number and the
+    /// branch are on stderr. See `treecommit.rs`'s `success` for the
+    /// argument; this command cannot be byte-diffed against Python, so
+    /// its stdout contract is a decision rather than a measurement.
+    ///
+    /// Not swept, and `sweep_coverage.rs` says so: it is a write, so
+    /// there is no shared input to diff. Its **flag surface** is swept,
+    /// because the name is Python's.
+    Commit {
+        /// Project slug. Exact, which is upstream's here too.
+        project: String,
+        /// The workspace directory to diff against the database.
+        ///
+        /// Resolved with CPython's `Path(...).resolve()`, because the
+        /// resolved string is what the `checkouts` lookup compares and
+        /// a relative path has to land on the same row an absolute one
+        /// does.
+        workspace_dir: String,
+        /// Commit message — one line. A body comes from `-F`.
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Read the message from a file (`-` for stdin).
+        #[arg(short = 'F', long, value_name = "PATH")]
+        message_file: Option<String>,
+        /// Commit without looking for conflicts at all.
+        ///
+        /// Not `--strategy force`, which resolves a conflict list after
+        /// printing it. This suppresses `_detect_conflicts` entirely,
+        /// so nobody ever sees which files were in conflict — two flags
+        /// one word apart, and the difference is upstream's.
+        #[arg(long)]
+        force: bool,
+        /// Resolve conflicts without the prompt: `abort` or `force`.
+        ///
+        /// Upstream's `choices=['abort', 'force']`. Absent, a run with
+        /// no terminal auto-aborts, which is every caller here.
+        #[arg(long, value_parser = ["abort", "force"])]
+        strategy: Option<String>,
+        /// With `--strategy force`, allow reverting a `file set` write.
+        ///
+        /// Off by default because forcing through an intent-based
+        /// conflict overwrites content the database already holds: on
+        /// 2026-09-13 one such commit reverted four agent-freeze fixes
+        /// and four test files.
+        #[arg(long)]
+        allow_revert_intents: bool,
+        /// Commit even though most tracked files are missing from the
+        /// tree and would be recorded as deletions.
+        #[arg(long)]
+        allow_mass_delete: bool,
+        /// Permit modifications that gained double-encoded UTF-8.
+        #[arg(long)]
+        allow_mojibake: bool,
+        /// Commit even though files still hold unsettled conflict
+        /// markers.
+        ///
+        /// Refused by default: that content is the marker rendering a
+        /// conflicted merge wrote, not either side, and nobody chose
+        /// it. `templedb vcs reset <slug> --all` drops the markers and
+        /// keeps what the database holds.
+        ///
+        /// The gate this bypasses is branch-wide and runs before the
+        /// scan, so it fires on a conflicted file that is not among
+        /// this tree's changes at all — which is the point, because
+        /// this route never reads `vcs_working_state.state` otherwise
+        /// and a conflicted merge is invisible to it.
+        #[arg(long)]
+        allow_conflicts: bool,
     },
     /// Digest every mirrored table, for comparison across a write.
     ///
@@ -492,21 +651,24 @@ enum FileCmd {
     /// against Python on live data, where every other `file` write had
     /// to be verified by cross-read.
     ///
-    /// **`--apply` is deliberately absent, not accepted and ignored.**
-    /// Python's writes; this port mirrors `file_types` at two of five
-    /// columns and `category` is `TEXT NOT NULL`, so the resolve-or-
-    /// create arm cannot be written faithfully until the subset grows.
-    /// A flag that promises a write and silently writes nothing is the
-    /// one outcome this project treats as a defect, so it is refused at
-    /// the parser and exits 2. See `retype.rs` and the README's
-    /// *Known gaps*.
+    /// **`--apply` landed 2026-11-19 and is the eighth write.** It was
+    /// absent from this parser until then, because
+    /// `file_types.category` is `TEXT NOT NULL` and the subset carried
+    /// that table at two of five columns, so Python's resolve-or-create
+    /// arm had no faithful translation. The subset now carries all five.
     ///
-    /// The project is a fuzzy pattern, as Python's is — unlike every
-    /// *write* in this port, which takes an exact slug. Nothing here
-    /// writes, so a mis-resolution costs a wrong report rather than a
-    /// wrong file.
+    /// **The project resolves differently on each side of that flag,
+    /// and the flag is the seam.** Dry, it is a fuzzy pattern, which is
+    /// Python's on both forms. With `--apply` it is the exact slug,
+    /// which is every other write here — forced rather than chosen,
+    /// because the reader and the writer point at different databases
+    /// and a fuzzy read-side match would stamp one database's id into
+    /// another. See `retype.rs`.
     Retype {
         /// Project name or pattern (default: all projects)
+        ///
+        /// Fuzzy without `--apply` and an exact slug with it; see the
+        /// command's own help above.
         project: Option<String>,
         /// Only consider rows currently recorded as this type, e.g.
         /// `--from-type api_route`
@@ -514,9 +676,19 @@ enum FileCmd {
         /// A filter on the joined `file_types.type_name`, which is
         /// Python's — and note that it therefore drops every row whose
         /// `file_type_id` is NULL or dangling, which are the rows most
-        /// likely to need re-typing.
+        /// likely to need re-typing. The same string on both sides of
+        /// `--apply`: it is compared against a column rather than
+        /// resolved, so there is nothing for the write to tighten.
         #[arg(long = "from-type", value_name = "TYPE")]
         from_type: Option<String>,
+        /// Write the changes (default: dry run)
+        ///
+        /// One transaction, where Python runs one per change. The report
+        /// above the trailing line is Python's and is printed before the
+        /// writes commit, so a failure rolls them back and leaves no
+        /// `Re-typed` line claiming otherwise.
+        #[arg(long)]
+        apply: bool,
     },
     /// Show every mirror location for a file with content-hash drift status
     ///
@@ -706,9 +878,23 @@ enum VcsCmd {
         /// Shows every staged row on the active branch, from **any**
         /// session — not just this one. `vcs commit-staged` scopes to
         /// one session, so this can show work a commit would not take.
-        /// Python's behaviour; see `staged_files`.
+        /// Python's behaviour; see `staged_files`. Each row carries a
+        /// `Staged by:` line so the blend is readable as one, and
+        /// `--session` narrows it.
         #[arg(long)]
         staged: bool,
+        /// With `--staged`, only show work staged by this session.
+        ///
+        /// An id or the name of a live session, resolved strictly: a
+        /// name matching no live session errors rather than opening
+        /// one. See `resolve_session_strict`, which documents the one
+        /// divergence — which strings count as an id.
+        ///
+        /// Without `--staged` this is an error rather than a silent
+        /// no-op, which is Python's choice and the right one: the flag
+        /// reads like it would scope a commit-range diff too.
+        #[arg(long, value_name = "ID|NAME")]
+        session: Option<String>,
         /// Render as a context diff rather than a unified one.
         ///
         /// The name is Python's and it is wrong: this prints each hunk's
@@ -747,13 +933,14 @@ enum VcsCmd {
     /// does: a mis-resolved write lands in the wrong project's history.
     CommitStaged {
         project: String,
-        /// Commit message.
+        /// Commit message — one line. A body comes from `-F`.
         ///
-        /// Prefer `-F` for anything containing backticks: an inline
-        /// message is a double-quoted shell string, so each backtick
-        /// span is command-substituted before argv is built. Commit
-        /// 217092EC lost three quoted command names that way and
-        /// reported success.
+        /// The one line is enforced and not advised: an inline message
+        /// is a double-quoted shell string, so each backtick span is
+        /// command-substituted before argv is built. Commit 217092EC
+        /// lost three quoted command names that way and reported
+        /// success. A `-m` holding a newline is refused; see
+        /// `resolve_commit_message`.
         #[arg(short, long)]
         message: Option<String>,
         /// Read the message from a file; `-` for stdin.
@@ -792,6 +979,69 @@ enum VcsCmd {
         /// Print the diff without ANSI colour.
         #[arg(long)]
         no_color: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AdminCmd {
+    /// Remove `checkouts` rows whose directory is gone, retire edit
+    /// trees whose session ended and which hold nothing new, and name
+    /// the graph rows the first pass strands.
+    ///
+    /// **The tenth write**, 2026-11-30, and the one that finally has a
+    /// caller for the tree verdict: `classify_edit_tree` and
+    /// `find_retired_edit_checkouts` landed in step 43 and had none
+    /// until now. The live `checkouts` table is the argument for taking
+    /// it — `scratch` rows went from 44 to 6 and active rows from 105 to
+    /// 30 between 2026-11-19 and 2026-11-27, which is upstream's GC
+    /// running weekly on a function this port could reproduce and not
+    /// invoke.
+    ///
+    /// Three passes, in upstream's order, because the second strands
+    /// what the third reports and the order is the only thing that makes
+    /// the report true.
+    ///
+    /// **Reports the graph orphans, never prunes them.** Deleting a
+    /// `checkouts` row cascades to its snapshots, which can remove the
+    /// last `project_files` row backing a `File` entity; ingest is
+    /// add-and-refresh only and never deletes, so the entity survives
+    /// and `entity_counts_match_source_tables` goes red later. On
+    /// 2026-10-04 retiring six dead workspaces orphaned 1,969 `File`
+    /// entities in projects the sweep never named. Upstream inverts its
+    /// usual convention here on purpose and so does this.
+    #[command(name = "checkout-gc")]
+    CheckoutGc {
+        /// Limit to one project (default: every project).
+        ///
+        /// Fuzzy, like every read here and unlike `file retype
+        /// --apply`'s. The difference is which database the name is
+        /// resolved against: `retype --apply` resolves a slug on the
+        /// *writer* and so cannot use the reader's matcher, while every
+        /// decision this command makes is read from the reader and
+        /// applied by checkout **id**. The slug never reaches the write
+        /// transaction, so there is no second database for it to
+        /// disagree about.
+        project: Option<String>,
+        /// List what would change and write nothing.
+        ///
+        /// Runs **all three passes**, which is upstream's behaviour and
+        /// worth naming because the obvious implementation returns
+        /// early: a `--dry-run` that found a stale row and then reported
+        /// nothing about the edit trees or the snapshots would preview
+        /// less than the real run, which is worse than no preview.
+        #[arg(long)]
+        dry_run: bool,
+        /// Required for any deletion.
+        ///
+        /// **A divergence, deliberately.** Upstream prompts on stdin
+        /// (`Remove N stale checkout(s)? (yes/no):`) and declines when
+        /// there is no tty. This port refuses instead and names the two
+        /// flags, which is the same answer `intent apply` and `file rm`
+        /// give: every caller here is an agent tool call with no
+        /// terminal, so the prompt is a branch that would never be taken
+        /// and a confirmation nobody sees is not a confirmation.
+        #[arg(long, short)]
+        force: bool,
     },
 }
 
@@ -1212,6 +1462,46 @@ fn run() -> Result<i32> {
         }
         println!("{:<20} {:>9}", "TOTAL", total);
         return Ok(0);
+    }
+
+    // `commit` is handled here for `mirror`'s reason and one more of
+    // its own. It never reads the backend the environment selects: its
+    // scan, its mojibake baselines and its conflict detector all have
+    // to address the database the commit will be *written* to, which is
+    // `TEMPLEDB_WRITE_URL`. Letting `open_ro` run first would make the
+    // command depend on a read target it never consults — and on this
+    // machine that target is the live 776 MB SQLite file, which is
+    // Python's.
+    if matches!(cli.command, Command::Commit { .. }) {
+        let Command::Commit {
+            project,
+            workspace_dir,
+            message,
+            message_file,
+            force,
+            strategy,
+            allow_revert_intents,
+            allow_mass_delete,
+            allow_mojibake,
+            allow_conflicts,
+        } = cli.command
+        else {
+            unreachable!("guarded by the `matches!` above")
+        };
+        return commit_tree(
+            &project,
+            &workspace_dir,
+            message.as_deref(),
+            message_file.as_deref(),
+            &CommitFlags {
+                force,
+                strategy: strategy.as_deref(),
+                allow_revert_intents,
+                allow_mass_delete,
+                allow_mojibake,
+                allow_conflicts,
+            },
+        );
     }
 
     let store = templedb_db::open_ro()?;
@@ -1706,7 +1996,11 @@ fn run() -> Result<i32> {
                 }
                 eprintln!("\n{} file(s)", files.len());
             }
-            FileCmd::Retype { project, from_type } => {
+            FileCmd::Retype {
+                project,
+                from_type,
+                apply,
+            } if !apply => {
                 // Fuzzy, because Python's is and because this writes
                 // nothing. `resolve_project_row` reports ambiguity the
                 // way the Python matcher does and bails otherwise,
@@ -1731,6 +2025,79 @@ fn run() -> Result<i32> {
                 if !proposal.changes.is_empty() {
                     println!();
                     println!("{}", templedb_db::DRY_RUN_NOTICE);
+                }
+            }
+            FileCmd::Retype {
+                project,
+                from_type,
+                apply: _,
+            } => {
+                let clock = templedb_db::Clock::from_env()?;
+                let mut writer = templedb_db::PgWriter::open()?;
+                let mut tx = writer.transaction()?;
+                // **The exact slug, where the dry form two arms up is
+                // fuzzy.** Not a tightening on principle: the proposal
+                // below is read from the write target, and resolving a
+                // pattern against `store` — which is the parity mirror
+                // or the live SQLite file — would score a name against
+                // one database and update rows in another. The same
+                // forcing `intent create` recorded, and the first
+                // command here where both resolutions are visible side
+                // by side. `None` still means every project, which is
+                // Python's `nargs='?'`.
+                let project_id = match &project {
+                    Some(slug) => Some(templedb_db::resolve_project_exact(&mut tx, slug)?),
+                    None => None,
+                };
+                let filter = templedb_db::RetypeFilter {
+                    project_id,
+                    from_type: from_type.as_deref(),
+                };
+                // Read inside the transaction, so the rows the report
+                // names are the rows the UPDATEs touch. See
+                // `propose_in_tx`.
+                let proposal = templedb_db::propose_retype_in_tx(&mut tx, &filter)?;
+                let applied = if proposal.changes.is_empty() {
+                    // Python returns 0 from the `not changes` branch
+                    // *before* its apply loop, so `--apply` with
+                    // nothing to do prints only the no-changes line and
+                    // never `Re-typed 0 file(s).`
+                    None
+                } else {
+                    Some(templedb_db::apply_retype(
+                        &mut tx,
+                        &clock,
+                        &proposal.changes,
+                    )?)
+                };
+                tx.commit()?;
+
+                // Printed after the commit and in Python's order, which
+                // are two separate claims. The order is Python's: the
+                // report, a blank line, then the trailing line. The
+                // *timing* is this port's — Python prints the report
+                // before writing and leaves it on stdout when a write
+                // fails, where this rolls back and prints nothing. A
+                // report describing rows that were not re-typed is
+                // worse than no report.
+                for line in templedb_db::render_retype(&proposal) {
+                    println!("{line}");
+                }
+                if let Some(applied) = applied {
+                    println!();
+                    println!("{}", templedb_db::retyped_line(applied.written));
+                    // The created types go to stderr, where this port
+                    // already puts everything Python does not print.
+                    // Worth saying: a `file_types` row minted here
+                    // carries the category `uncategorized`, which
+                    // nothing else in the live table uses, and a human
+                    // is the only thing that can give it a real one.
+                    for (name, id) in &applied.created {
+                        eprintln!(
+                            "  registered file type {name:?} as id {id} in category {:?}",
+                            templedb_db::AUTO_CATEGORY
+                        );
+                    }
                 }
             }
             FileCmd::Where { project, path } => {
@@ -2460,21 +2827,63 @@ fn run() -> Result<i32> {
                 side_by_side,
                 no_color,
                 staged,
+                session,
             } => {
                 let p = resolve_project_row(&store, &project)?;
 
-                // The two working-set forms come first, because both
+                // Python's `if session_filter`, so an empty `--session`
+                // is *absent* in both places it is consulted: it does
+                // not scope the staged view and it does not trip the
+                // refusal below. `--session ''` is a shell accident
+                // rather than a request, and upstream treats it as one.
+                let session = truthy(session.as_deref());
+
+                // `--session` scopes the staged view and nothing else,
+                // and saying so beats ignoring it: the flag reads like
+                // it would filter a commit-range diff too, and a quiet
+                // no-op there would have you believing you reviewed one
+                // session's work. Python's position for this check is
+                // exactly here — after `--staged` is dispatched and
+                // *before* the no-file working-set form — so
+                // `vcs diff <proj> --session x`, which names no file, is
+                // refused rather than silently diffing everything.
+                if !staged {
+                    if let Some(s) = session {
+                        eprintln!("--session only applies with --staged");
+                        eprintln!("Use: templedb-rs vcs diff {project} --staged --session {s}");
+                        return Ok(1);
+                    }
+                }
+
+                // The two working-set forms come next, because both
                 // short-circuit before the file is resolved — Python
                 // checks `--staged` before touching `args.file`, and
                 // then treats a missing file as "the whole working
                 // set" rather than as an error.
                 if staged || file.is_none() {
+                    // The branch comes before the session, which is
+                    // `_diff_staged`'s own order and is visible: on a
+                    // project with no active and no default branch, a
+                    // `--session` naming nothing still reports the
+                    // branch and never runs the lookup.
                     let Some(branch_id) = templedb_db::active_branch(store.as_ref(), p.id)? else {
                         eprintln!("No active branch found");
                         return Ok(1);
                     };
                     return if staged {
-                        diff_staged(store.as_ref(), &p, branch_id, side_by_side, no_color)
+                        // The typed value is carried beside the
+                        // resolved id because the header prints both —
+                        // `(session <what you typed>, id <what it
+                        // resolved to>)`, which is how `--session
+                        // <name>` tells you which row it picked.
+                        let scope = match session {
+                            Some(s) => {
+                                let id = templedb_db::resolve_session_strict(store.as_ref(), s)?;
+                                Some((s, id))
+                            }
+                            None => None,
+                        };
+                        diff_staged(store.as_ref(), &p, branch_id, scope, side_by_side, no_color)
                     } else {
                         diff_working(store.as_ref(), &p, branch_id, side_by_side, no_color)
                     };
@@ -3039,8 +3448,779 @@ fn run() -> Result<i32> {
                 println!("{line}");
             }
         }
+        Command::Admin {
+            cmd:
+                AdminCmd::CheckoutGc {
+                    project,
+                    dry_run,
+                    force,
+                },
+        } => {
+            // The three reads first, against the read store, before any
+            // writer is opened. Upstream interleaves read and write per
+            // row; this port cannot, because the two halves address
+            // different databases — so every decision is made from the
+            // reader and then applied, which also makes `--dry-run` the
+            // same code path minus one block rather than a second one.
+            let project_id = match project.as_deref() {
+                Some(pattern) => Some(resolve_project_row(store.as_ref(), pattern)?.id),
+                None => None,
+            };
+
+            // Pass 1: rows whose directory is gone.
+            let stale = templedb_db::find_stale_checkouts(
+                store.as_ref(),
+                project_id,
+                &templedb_db::path_exists,
+            )?;
+            if stale.is_empty() {
+                println!("   No stale checkouts found");
+            } else {
+                println!("   Found {} stale checkout(s):", stale.len());
+                for row in &stale {
+                    println!("      - {}", row.checkout_path);
+                }
+            }
+
+            // Pass 2: edit trees whose session has ended. A read here
+            // even on the real run — the verdict decides, the write
+            // below acts.
+            let retired = templedb_db::find_retired_edit_checkouts(store.as_ref(), project_id)?;
+            let mut prunable: Vec<(&templedb_db::RetiredEditCheckout, String)> = Vec::new();
+            if retired.is_empty() {
+                println!("   No edit checkouts with an ended session");
+            } else {
+                println!(
+                    "\n   Edit checkouts whose session has ended: {}",
+                    retired.len()
+                );
+                // Classified first, then printed in two groups. Upstream
+                // prints every `retire` before every `keep`, and the
+                // grouping is not cosmetic: the retires are what the run
+                // will do and the keeps are what it declined, so a
+                // single pass in row order interleaves a decision list
+                // with an exception list. Measured against Python on
+                // 2026-11-30 — three live trees, and row order put a
+                // `keep` first.
+                let mut kept: Vec<(
+                    &templedb_db::RetiredEditCheckout,
+                    templedb_db::EditTreeReport,
+                )> = Vec::new();
+                let mut retiring: Vec<(
+                    &templedb_db::RetiredEditCheckout,
+                    templedb_db::EditTreeReport,
+                )> = Vec::new();
+                for row in &retired {
+                    let report = templedb_db::classify_edit_tree(
+                        store.as_ref(),
+                        row.project_id,
+                        std::path::Path::new(&row.checkout_path),
+                    )?;
+                    // `HasWork` is the only verdict that keeps a tree.
+                    // `Stale` means the DB has moved past it, which is
+                    // the whole reason to retire it.
+                    match report.verdict {
+                        templedb_db::TreeVerdict::HasWork => kept.push((row, report)),
+                        _ => retiring.push((row, report)),
+                    }
+                }
+
+                for (row, report) in &retiring {
+                    let why = if report.stale.is_empty() {
+                        "matches the DB".to_string()
+                    } else {
+                        format!("{} file(s) older than the DB", report.stale.len())
+                    };
+                    let absent = if report.absent.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {} not in the tree", report.absent.len())
+                    };
+                    // `session_name` and `ended_at` are `Option` for the
+                    // dangling-owner branch, not a nullable column: the
+                    // join is a LEFT JOIN, so a `session_id` pointing at
+                    // a row `vcs session prune` deleted yields NULL for
+                    // every `s.*` column at once. Python interpolates
+                    // `None` there, which is the literal word, so that
+                    // is what this prints.
+                    println!("      retire  {}", row.checkout_path);
+                    println!(
+                        "              session '{}' ended {}; {why}{absent}",
+                        row.session_name.as_deref().unwrap_or("None"),
+                        row.ended_at.as_deref().unwrap_or("None")
+                    );
+                    prunable.push((row, row.checkout_path.clone()));
+                }
+                for (row, report) in &kept {
+                    println!("      keep    {}", row.checkout_path);
+                    if let Some(err) = &report.error {
+                        println!("              {err}");
+                    }
+                    if !report.has_work.is_empty() {
+                        println!(
+                            "              {} file(s) with content the DB has never stored: {}",
+                            report.has_work.len(),
+                            first_three(report.has_work.iter().map(|f| f.file_path.as_str()))
+                        );
+                    }
+                    if !report.untracked.is_empty() {
+                        println!(
+                            "              {} untracked file(s): {}",
+                            report.untracked.len(),
+                            first_three(report.untracked.iter().map(|s| s.as_str()))
+                        );
+                    }
+                    if !report.deleted_debris.is_empty() {
+                        println!(
+                            "              {} deleted file(s) still on disk, unchanged since \
+                             their deletion — not work: {}",
+                            report.deleted_debris.len(),
+                            first_three(report.deleted_debris.iter().map(|s| s.as_str()))
+                        );
+                    }
+                    // The WARNING and the suggestion under it are one
+                    // decision, and upstream's comment records why: a
+                    // tree holding new work *and* files the DB has moved
+                    // past is the one shape where committing it reverts
+                    // somebody, so printing the whole-tree command two
+                    // lines after "copy the work out" was printing both
+                    // halves of a contradiction.
+                    if !report.stale.is_empty() {
+                        let oldest = report
+                            .stale
+                            .iter()
+                            .filter_map(|f| f.tree_blob_created.as_deref())
+                            .min()
+                            .unwrap_or("None");
+                        println!(
+                            "              WARNING: also {} file(s) older than the DB \
+                             (oldest from {oldest}) — copy the work out rather than \
+                             committing from this tree",
+                            report.stale.len()
+                        );
+                        let work: Vec<&str> = report
+                            .has_work
+                            .iter()
+                            .map(|f| f.file_path.as_str())
+                            .chain(report.untracked.iter().map(|s| s.as_str()))
+                            .collect();
+                        println!(
+                            "              → rescue the work into a current workspace; \
+                             do NOT commit this tree:"
+                        );
+                        println!(
+                            "                  WS=$(templedb edit {} | grep -o '/.*{}/.*')",
+                            row.project_slug, row.project_slug
+                        );
+                        for p in work.iter().take(5) {
+                            println!("                  cp {}/{p} $WS/{p}", row.checkout_path);
+                        }
+                        if work.len() > 5 {
+                            println!(
+                                "                  # ... and {} more file(s) listed above",
+                                work.len() - 5
+                            );
+                        }
+                        println!(
+                            "                  templedb commit {} $WS -m \"\u{2026}\"",
+                            row.project_slug
+                        );
+                    } else {
+                        println!(
+                            "              commit it, or name the tree explicitly: \
+                             templedb commit {} {}",
+                            row.project_slug, row.checkout_path
+                        );
+                    }
+                }
+            }
+
+            // The dry-run notice belongs to the edit-tree pass and
+            // prints *before* the orphan pass, which is upstream's
+            // order. It does not return here, for upstream's stated
+            // reason: a `--dry-run` that stopped at the first pass with
+            // something to say would preview less than the real run.
+            // Only when there is something to retire: upstream returns
+            // from the prune pass on an empty `prunable` *before* this
+            // line, so a dry run with nothing to retire prints no notice
+            // at all and falls straight through to the orphan pass.
+            if dry_run && !prunable.is_empty() {
+                println!(
+                    "\n   --dry-run: would retire {} edit checkout row(s). \
+                     The directories are not touched.",
+                    prunable.len()
+                );
+            }
+
+            // Pass 3: what the cascade would strand, and the snapshots
+            // a previous run already stranded.
+            let orphan_snaps = templedb_db::orphaned_snapshots(store.as_ref())?;
+            let orphan_entities = templedb_db::orphaned_file_entities(store.as_ref())?;
+            if orphan_snaps > 0 {
+                println!("\n   {orphan_snaps} snapshot row(s) point at no checkout");
+            } else {
+                println!("   No orphaned snapshot rows");
+            }
+            if orphan_entities > 0 {
+                println!(
+                    "   {orphan_entities} File entit(ies) now have no source row — \
+                     `entity prune-orphans` reports them; nothing here deletes them"
+                );
+            }
+
+            let mutations = stale.len() + prunable.len() + (orphan_snaps > 0) as usize;
+            if dry_run {
+                return Ok(0);
+            }
+            if mutations == 0 {
+                return Ok(0);
+            }
+            if !force {
+                // Refuse rather than prompt. Named flags, both of them,
+                // because this is reachable from a bare invocation.
+                anyhow::bail!(
+                    "{mutations} change(s) to make and no --force.\n\
+                     Upstream prompts on stdin here; this port refuses, because every \
+                     caller is a tool call with no terminal and a confirmation nobody \
+                     sees is not one.\n\
+                     Pass --force to apply, or --dry-run to preview."
+                );
+            }
+
+            let mut writer = templedb_db::PgWriter::open()?;
+            let mut tx = writer.transaction()?;
+            let mut removed = 0usize;
+            let mut snapshots_dropped = 0u64;
+            for row in &stale {
+                let (snaps, _) = templedb_db::delete_checkout(&mut tx, row.id)?;
+                snapshots_dropped += snaps;
+                removed += 1;
+            }
+            // Retiring is `is_active = 0` and a snapshot clear, not a
+            // delete: the row is evidence of a workspace that existed,
+            // and `vcs status`'s warning reads it. Upstream's prune pass
+            // does the same.
+            let mut retired_rows = 0usize;
+            for (row, _) in &prunable {
+                templedb_db::clear_snapshots(&mut tx, row.id)?;
+                templedb_db::deactivate_checkout(&mut tx, row.id)?;
+                retired_rows += 1;
+            }
+            let pruned_snaps = templedb_db::prune_orphaned_snapshots(&mut tx)?;
+            // `?` on every statement above, then commit — `file set`'s
+            // ordering, so a refusal partway leaves nothing behind.
+            tx.commit()?;
+
+            eprintln!(
+                "checkout-gc: {removed} removed, {retired_rows} retired, \
+                 {} snapshot row(s) dropped",
+                snapshots_dropped + pruned_snaps
+            );
+        }
+        Command::Materialize {
+            project,
+            root,
+            dry_run,
+            force,
+        } => {
+            let row = resolve_project_row(store.as_ref(), &project)?;
+            let (project_id, slug) = (row.id, row.slug);
+            let requested = std::path::PathBuf::from(&root);
+
+            // The restriction, checked before anything is read and
+            // before the directory is touched. Compared through
+            // `realpath` so `.`, a trailing slash and a symlink into
+            // the canonical root all land on the same answer — a
+            // string compare here would be a guard that `--root
+            // ~/.config/templedb/checkouts/foo/.` walks straight past.
+            let canonical = templedb_db::checkout_dir_for(&slug);
+            if templedb_db::realpath(&requested) == templedb_db::realpath(&canonical) {
+                anyhow::bail!(
+                    "refusing to materialize {slug} into its canonical checkout\n  \
+                     {}\n\
+                     That tree is what `git-daemon` serves and what flake pins read, so this \
+                     port does not write it before cutover — see the tree-layer design \
+                     document's standing restriction. Point --root at a scratch directory.",
+                    canonical.display()
+                );
+            }
+
+            if dry_run {
+                let plan = templedb_db::plan_for(store.as_ref(), project_id, &requested)?;
+                // One line per action, prefixed by what it is, so the
+                // output greps and diffs. The plan is the thing step 46
+                // pinned against CPython, so this is the sweepable form
+                // of the command.
+                for write in &plan.writes {
+                    println!("write   {}", write.file_path);
+                }
+                for removal in &plan.unlinks {
+                    println!("remove  {}", removal.path.display());
+                }
+                for dir in &plan.empty_dirs {
+                    println!("rmdir   {}", dir.display());
+                }
+                eprintln!(
+                    "{slug} -> {}: {} to write, {} to remove, {} dir(s) to drop, \
+                     {} preserved (dry run)",
+                    requested.display(),
+                    plan.writes.len(),
+                    plan.unlinks.len(),
+                    plan.empty_dirs.len(),
+                    plan.preserved.len()
+                );
+                return Ok(0);
+            }
+
+            match templedb_db::materialize(store.as_ref(), project_id, &requested, force)? {
+                templedb_db::MaterializeOutcome::Done(done) => {
+                    // The written root on stdout, which is
+                    // `materialize_from_db`'s return value and the one
+                    // thing a caller chains on; counts on stderr, as
+                    // `vcs commit-staged` does.
+                    println!("{}", done.root.display());
+                    eprintln!(
+                        "{slug}: {} written, {} mode(s) changed, {} re-locked",
+                        done.written, done.modes_changed, done.relocked
+                    );
+                }
+                templedb_db::MaterializeOutcome::Refused(
+                    templedb_db::MaterializeRefusal::NoFiles,
+                ) => {
+                    // Upstream logs a warning and returns before the
+                    // `mkdir`, so an all-deleted project's tree is left
+                    // alone rather than emptied. Exit 0: nothing is
+                    // wrong, there is just nothing to write.
+                    eprintln!("{slug}: no active files to materialize; tree left alone");
+                }
+                templedb_db::MaterializeOutcome::Refused(
+                    templedb_db::MaterializeRefusal::Conflicts(paths),
+                ) => {
+                    eprintln!(
+                        "{slug}: {} file(s) in {} differ from the database:",
+                        paths.len(),
+                        requested.display()
+                    );
+                    // Five, which is what upstream prints to stderr out
+                    // of the ten it logs.
+                    for path in paths.iter().take(5) {
+                        eprintln!("  {path}");
+                    }
+                    if paths.len() > 5 {
+                        eprintln!("  ... and {} more", paths.len() - 5);
+                    }
+                    eprintln!("Pass --force to overwrite them.");
+                    return Ok(templedb_db::STALE_BASE);
+                }
+            }
+        }
         // Handled above, before the read store is opened.
         Command::Mirror { .. } => unreachable!("handled before open_ro"),
+        Command::Commit { .. } => unreachable!("handled before open_ro"),
+    }
+    Ok(0)
+}
+
+/// The six flags of `commit <slug> <dir>` that are not its message.
+///
+/// A struct because `commit_tree` would otherwise take ten arguments,
+/// five of them `bool`, and `(.., true, false, true)` at the call site
+/// says nothing about which `true` that is. Same call `SetOptions` made
+/// one write over.
+///
+/// *Five until step 64 added `allow_conflicts`. The count is in this
+/// doc rather than only in the struct because it was wrong about itself
+/// once already — and because the README's own rule is that a
+/// hand-written count is checked by nothing.*
+struct CommitFlags<'a> {
+    /// Skip conflict detection entirely. Not `--strategy force`.
+    force: bool,
+    /// `abort` or `force`, pre-validated by `clap`'s `value_parser`,
+    /// which is why this is a `&str` and not an enum here —
+    /// `conflict::Strategy::parse` owns the mapping and its third arm
+    /// stays unreachable from the command line exactly as upstream's
+    /// `argparse` makes it.
+    strategy: Option<&'a str>,
+    allow_revert_intents: bool,
+    allow_mass_delete: bool,
+    allow_mojibake: bool,
+    /// Bypass the branch-wide conflict gate that runs before the scan.
+    ///
+    /// The only one of these six that switches off a refusal this
+    /// command reaches *without reading the tree at all* — the other
+    /// five are all decided out of `_scan_changes`'s three lists.
+    allow_conflicts: bool,
+}
+
+/// `vcs_commits.author` for a *tree* commit: `os.getenv('USER',
+/// 'unknown')`.
+///
+/// A **third** identity chain, and all three are upstream's doing.
+/// [`edit_author`] is `TEMPLEDB_AUTHOR` then `USER` for
+/// `edit_intents.author`; [`commit_author`] is the flag then
+/// `git config user.name` then `unknown` for `vcs commit`; and
+/// `commit()` here reads `USER` alone. The sessions design document's
+/// closing note is about exactly this hazard, so they stay separate
+/// rather than being unified into one resolver that would be wrong for
+/// two of the three.
+///
+/// `getenv` with a default is **not** an `or` chain: an exported but
+/// empty `USER` yields the empty string over there rather than falling
+/// through to `unknown`. Reproduced, because `vcs_commits.author` is
+/// `NOT NULL` and an empty author is a row both implementations can
+/// write.
+fn tree_commit_author() -> String {
+    std::env::var("USER").unwrap_or_else(|_| "unknown".to_string())
+}
+
+/// `templedb commit <slug> <dir>` — `CommitCommand.commit`, in
+/// upstream's order.
+///
+/// # The order is the port, as much as the SQL is
+///
+/// Every refusal below returns before the next read, which is what
+/// makes the sequence worth writing out rather than reorganising: four
+/// of upstream's refusals print and `return 1` with no row written, and
+/// that is the property step 48 chose the seam on. The one place this
+/// reorders Python is at the top, and it is forced: the opt-in and the
+/// write URL have to be resolved before a tree is walked, because
+/// otherwise a caller with no `TEMPLEDB_RS_ALLOW_WRITES` pays for a
+/// whole scan and then gets told the command is off.
+///
+/// ```text
+/// -m / -F                 refuse before anything opens    (Python's order)
+/// the opt-in, the URL     this port's own, and first
+/// Path(dir).resolve()     and `exists()`
+/// get_by_slug             exact
+/// _scan_changes           prints `lost` to stdout, the skips to stderr
+/// total == 0              exit 0, "No changes to commit"
+/// the change report       stdout
+/// the mass-deletion guard stderr, exit 1
+/// the mojibake guard      stderr, exit 1; additions only warn
+/// _detect_conflicts       unless --force
+/// the strategy branch     abort / refuse-revert / unimplemented, exit 1
+/// ---- the transaction ----
+/// tree_commit             five blocks, one unit of work
+/// the success lines       the hash on stdout
+/// ```
+///
+/// # Two divergences, and the first is also a correction
+///
+/// **stdout is the hash alone**, not upstream's three labelled lines —
+/// see `treecommit.rs`'s `success`, which carries upstream's form as an
+/// executable function so the claim is checkable.
+///
+/// **And nothing else is on stdout either**, which is wider than step
+/// 54 decided and is a correction to it rather than an extension.
+/// Upstream `print`s six things there — `_scan_changes`'s `lost` block,
+/// the change report, each conflict's four lines, the resolution menu,
+/// the abort recipe and the refuse-revert options — with only its
+/// `logger` calls on stderr. Step 54 promised that
+/// `$(templedb-rs commit …)` would be the id; measured through the
+/// shipping binary on 2026-12-02, it was the change report *and* the
+/// id, because the report is a `print`. So all six move to stderr and
+/// the rule is **stdout carries the outcome, stderr carries the
+/// narration** — stdout is one line on success and empty on every
+/// refusal.
+///
+/// The library keeps upstream's split rather than this one: every
+/// renderer in `conflict.rs` and `scan.rs` returns lines and says which
+/// stream upstream sends them to, because that is the fact, and the
+/// oracle in `tree_parity.rs` diffs the *functions* against CPython's
+/// stdout. Only the command chooses differently, and it can afford to:
+/// it is a write, so no sweep row compares its output to anything.
+///
+/// **A moved branch head exits 4**, through `advance_branch_head`'s
+/// compare-and-swap, where upstream's trigger cannot refuse. The same
+/// divergence `vcs commit-staged` makes, and it is a refusal rather
+/// than a different answer.
+///
+/// # And one upstream behaviour this reproduces rather than improving
+///
+/// `commit()` wraps the whole body in `except Exception` and returns 1
+/// with `Commit failed: {e}`. This propagates the error instead, so the
+/// message is the same information without the status collapse — every
+/// one of those paths is a `bail!` and `exit.rs` maps a plain error to
+/// 1, which is upstream's number. The one exception is the head race,
+/// above, where the port has a status upstream lacks.
+fn commit_tree(
+    project: &str,
+    workspace_dir: &str,
+    message: Option<&str>,
+    message_file: Option<&str>,
+    flags: &CommitFlags<'_>,
+) -> Result<i32> {
+    // The message first, before anything is opened: `-F -` reads
+    // stdin, and a refusal on it must not leave a connection waiting.
+    // `file set`'s ordering and `vcs commit-staged`'s.
+    let message = resolve_commit_message(message, message_file)?;
+
+    // The write target, resolved before a tree is walked. Everything
+    // below reads it — the scan, the mojibake baselines and the
+    // conflict detector — because the ids the scan resolves are the ids
+    // the writers insert, and resolving them against the read target
+    // would be `file set`'s named hazard with a whole tree behind it.
+    //
+    // Read-only at the server, which is what `PgStore::connect` pins:
+    // the decision half must not be able to write even by mistake, and
+    // the writer below is a second handle on the same URL.
+    let url = templedb_db::write_target()?;
+    let store = templedb_db::PgStore::connect(&url)?;
+
+    // `workspace_dir = Path(args.workspace_dir).resolve()`. The
+    // resolved *string* is what the `checkouts` lookups compare against
+    // `checkout_path`, so this has to be CPython's answer and not a
+    // lexical normalisation — see `materialize.rs`'s `realpath`.
+    let dir = templedb_db::realpath(std::path::Path::new(workspace_dir));
+    if !dir.exists() {
+        anyhow::bail!("workspace directory does not exist: {}", dir.display());
+    }
+
+    let project_id = templedb_db::project_id_exact(&store, project)?;
+
+    // Guard 0, and the number is the point: upstream puts this *above*
+    // `_scan_changes` and says why — "the scan is the expensive part and
+    // its result cannot change the answer." So unlike the three guards
+    // below it, this one returns before the change report has been
+    // built, and **stdout on this path is empty** rather than being the
+    // report followed by a refusal. That is the observable half of the
+    // ordering and it is what `tree_parity.rs`'s `conflict-gate-refuses`
+    // compares: a gate that refused after the report would agree about
+    // every word and differ by 604 bytes in the one stream the oracle
+    // byte-diffs. The half between here and `scan_changes` is *not*
+    // observable — step 64 measured that — so this sits above the scan
+    // on upstream's authority rather than on a test's.
+    //
+    // Branch-wide and not session-scoped, which is upstream's: a
+    // conflict is a property of the branch's working set and the
+    // session that merged is routinely not the session that commits
+    // next. This route never reads `vcs_working_state.state` otherwise
+    // — it diffs the workspace against the database — so a conflicted
+    // merge is invisible to it, and the commit it would write excludes
+    // the conflicted file while recording everything else as settled.
+    //
+    // `if branch:` upstream, so no branch means no gate rather than a
+    // refusal: there is no working set to be in conflict.
+    if !flags.allow_conflicts {
+        if let Some(branch_id) = templedb_db::active_branch(&store, project_id)? {
+            let conflicted = templedb_db::unresolved_conflicts(&store, project_id, branch_id)?;
+            if !conflicted.is_empty() {
+                for line in templedb_db::conflict_refusal_lines(project, &conflicted) {
+                    eprintln!("{line}");
+                }
+                return Ok(1);
+            }
+        }
+    }
+
+    let changes = templedb_db::scan_changes(&store, project_id, &dir)?;
+    // `_scan_changes`'s own output, which belongs to the scan rather
+    // than to the report below it: the `lost` block is `print` upstream
+    // and the two suppressed-deletion warnings are `logger.warning`.
+    // Both go to stderr here — see this function's note on the one
+    // output divergence.
+    for line in templedb_db::render_lost(&changes.lost) {
+        eprintln!("{line}");
+    }
+    for line in templedb_db::render_skips(&changes) {
+        eprintln!("{line}");
+    }
+    // `commit()`'s block rather than `_scan_changes`'s, and it has to
+    // stay above the exit below it: suppressing every addition is
+    // exactly the case `changes.total() == 0` catches, so a debris
+    // report printed with the change list would be unreachable in the
+    // one case it exists for. Upstream's own comment makes that
+    // argument; see `render_debris`.
+    for line in templedb_db::render_debris(&changes.deleted_debris, &dir) {
+        eprintln!("{line}");
+    }
+
+    // `if total_changes == 0: logger.info("No changes to commit"); return 0`.
+    // Exit 0 and not 1: nothing is wrong, there is just nothing to do.
+    if changes.total() == 0 {
+        eprintln!("No changes to commit");
+        return Ok(0);
+    }
+
+    for line in templedb_db::change_report(&changes) {
+        eprintln!("{line}");
+    }
+
+    // Guard 1. Four lines on stderr, and the arithmetic is `scan.rs`'s
+    // because its inputs are.
+    if !flags.allow_mass_delete
+        && templedb_db::is_mass_deletion(changes.deleted.len(), changes.tracked_count)
+    {
+        for line in
+            templedb_db::mass_delete_lines(changes.deleted.len(), changes.tracked_count, &dir)
+        {
+            eprintln!("{line}");
+        }
+        return Ok(1);
+    }
+
+    // Guard 2. Modifications refuse and additions warn, which is
+    // upstream's split and is in `conflict.rs`'s comment: an addition
+    // has no baseline, and a vendored blob trips the heuristic
+    // legitimately.
+    if !flags.allow_mojibake {
+        let suspects = templedb_db::mojibake_suspects(&store, &changes.modified)?;
+        if !suspects.is_empty() {
+            for line in templedb_db::mojibake_lines(&suspects) {
+                eprintln!("{line}");
+            }
+            return Ok(1);
+        }
+        for line in templedb_db::mojibake_warnings(&changes.added) {
+            eprintln!("{line}");
+        }
+    }
+
+    // Guard 3. `if not force and changes['modified']` — so `--force`
+    // means the conflict list is never built and never shown, which is
+    // the whole difference between it and `--strategy force`.
+    let conflicts = if !flags.force && !changes.modified.is_empty() {
+        templedb_db::detect_conflicts(&store, project_id, &dir, &changes.modified)?
+    } else {
+        Vec::new()
+    };
+    if !conflicts.is_empty() {
+        eprintln!("CONFLICTS DETECTED: {} file(s)", conflicts.len());
+        for conflict in &conflicts {
+            for line in conflict.lines() {
+                eprintln!("{line}");
+            }
+        }
+    }
+    // `_prompt_resolution_strategy()` when no `--strategy` was given,
+    // and the terminal is the input: with no tty it prints its menu,
+    // adds one line and auto-aborts. Every caller of this port is a
+    // tool call with no terminal, which is the branch upstream's own
+    // comment says exists so a scripted invocation cannot hang.
+    //
+    // Inside the `if conflicts` arm, as upstream's is — with no
+    // conflicts there is nothing to resolve and the menu is not printed.
+    let strategy = match flags.strategy {
+        Some(s) => Some(templedb_db::Strategy::parse(s)),
+        None if conflicts.is_empty() => None,
+        None => {
+            let prompt =
+                templedb_db::strategy_prompt(std::io::IsTerminal::is_terminal(&std::io::stdin()));
+            for line in &prompt.lines {
+                eprintln!("{line}");
+            }
+            prompt.strategy
+        }
+    };
+    match templedb_db::decide_conflicts(&conflicts, strategy, flags.allow_revert_intents) {
+        templedb_db::Decision::Abort => {
+            eprintln!("Commit aborted by user");
+            for line in templedb_db::abort_lines(project, &dir) {
+                eprintln!("{line}");
+            }
+            return Ok(1);
+        }
+        templedb_db::Decision::RefuseRevert { paths } => {
+            eprintln!(
+                "--strategy force refuses to revert {} intent-based conflict(s): forcing \
+                 would overwrite the newer content that `templedb file set` wrote.",
+                paths.len()
+            );
+            for line in templedb_db::refuse_revert_lines(&paths, project, &dir) {
+                eprintln!("{line}");
+            }
+            return Ok(1);
+        }
+        templedb_db::Decision::Unimplemented { strategy } => {
+            anyhow::bail!("strategy '{strategy}' not yet implemented");
+        }
+        templedb_db::Decision::Proceed { reverting } => {
+            if reverting > 0 {
+                eprintln!(
+                    "--allow-revert-intents: DELIBERATELY reverting {reverting} \
+                     file_set write(s)."
+                );
+            }
+        }
+    }
+
+    // Resolved *before* the transaction, which is upstream's hoist and
+    // upstream's stated reason: creating a session is not part of this
+    // commit and must survive a rollback. `None` is a state this
+    // command reaches rather than a caller's mistake — upstream catches
+    // every exception out of session resolution and commits anyway,
+    // with `session_id IS NULL` meaning already published.
+    //
+    // *Resolve never, accept always*: this port takes the id from
+    // `TEMPLEDB_SESSION_ID` or nothing, where Python guesses from the
+    // process tree and creates a row when the guess fails. No
+    // `--session` flag was invented for it, for `file rm`'s reason —
+    // the surface stays Python's, and the environment variable is the
+    // way in.
+    let clock = templedb_db::Clock::from_env()?;
+    let author = tree_commit_author();
+    let mut writer = templedb_db::PgWriter::connect(&url)?;
+    let mut tx = writer.transaction()?;
+    let session = templedb_db::resolve_session_tx(&mut tx, None)?;
+
+    let outcome = templedb_db::tree_commit(
+        &mut tx,
+        &clock,
+        project_id,
+        &dir.to_string_lossy(),
+        &changes,
+        &templedb_db::TreeCommitOptions {
+            message: &message,
+            author: &author,
+            session,
+        },
+        // The top-level alias declares none of `project commit`'s nine
+        // metadata options, so this is the only value that command can
+        // produce — which `MetadataOptions`'s `Default` documents.
+        &templedb_db::MetadataOptions::default(),
+    );
+    // `?` before the commit, as every write here does: on the error
+    // path `tx` drops un-committed and `postgres` rolls it back, so a
+    // head race leaves nothing behind.
+    let outcome = outcome?;
+    tx.commit()?;
+
+    let (stdout, stderr) = templedb_db::commit_success(&templedb_db::CommitSummary {
+        hash: &outcome.row.hash,
+        commit_id: outcome.row.commit_id,
+        branch_name: &outcome.row.branch.name,
+        files_changed: outcome.files.files_processed,
+        message: &message,
+    });
+    println!("{stdout}");
+    eprintln!("{stderr}");
+    // What the five blocks did beyond the headline, on stderr. None of
+    // it is upstream's — `logger.info("Commit complete!")` is the whole
+    // of its epilogue — and each line is a decision a caller cannot see
+    // from the tables afterwards.
+    if outcome.row.branch.created {
+        eprintln!("  note: created branch {}", outcome.row.branch.name);
+    }
+    match outcome.snapshots.checkout_id {
+        Some(_) => eprintln!(
+            "  {} snapshot(s) re-baselined, {} dropped",
+            outcome.snapshots.recorded, outcome.snapshots.removed
+        ),
+        // Upstream skips the whole block and still reports success, so
+        // this is the one line that distinguishes "nothing to do" from
+        // "nowhere to do it" — and the consequence is real: without a
+        // baseline the next commit of this tree detects no conflicts
+        // at all.
+        None => eprintln!(
+            "  note: {} is in no checkouts row, so no snapshot baseline was written",
+            dir.display()
+        ),
+    }
+    if !outcome.files.file_types_registered.is_empty() {
+        eprintln!(
+            "  note: auto-registered file type(s): {}",
+            outcome.files.file_types_registered.join(", ")
+        );
     }
     Ok(0)
 }
@@ -3142,6 +4322,17 @@ fn edit_author() -> Option<String> {
 ///
 /// `rstrip('\n')` and nothing else, which is Python's: leading
 /// whitespace can be deliberate and a body's indentation certainly is.
+/// And the stripping is on the **`-F` branch only**, which matters more
+/// than it looks — see the multi-line guard below.
+///
+/// # What is still not ported
+///
+/// `collapsed_expansion`, which catches the *one-line* case this guard
+/// cannot reach: a `-m` whose backtick span the shell already replaced
+/// with nothing. It recovers the evidence from the parent shell's
+/// unexpanded `-c` string in `/proc/<ppid>/cmdline` and needs `shlex`,
+/// a regex and a recursive descent into wrapped command lines, so it is
+/// its own item rather than a tail of this one. *Known gaps* carries it.
 fn resolve_commit_message(inline: Option<&str>, path: Option<&str>) -> Result<String> {
     match (inline, path) {
         (Some(_), Some(_)) => anyhow::bail!("pass either -m or -F, not both."),
@@ -3171,6 +4362,89 @@ fn resolve_commit_message(inline: Option<&str>, path: Option<&str>) -> Result<St
                 anyhow::bail!(
                     "a commit message is required: -m \"…\" or -F <path> \
                      (-F for anything with backticks)."
+                );
+            }
+            // A BODY MAY NOT COME FROM `-m`. Structural upstream since
+            // 2026-11-11, and a refusal rather than a warning on
+            // purpose: `cli/commit_message.py`'s docstring had
+            // described the hazard since commit 217092EC ate three
+            // command names, and describing it did not work — the same
+            // trap was hit twice more in one session by someone who had
+            // already written the warning down. "Remember to use -F for
+            // prose" is a judgement call made at the moment attention
+            // is on the prose.
+            //
+            // **A newline and not a length**, which is upstream's call
+            // and is measurable rather than a guess. Counted over the
+            // live `vcs_commits` on 2026-12-04: 2,088 messages, of
+            // which 606 contain a backtick and **every one of the 606
+            // is multi-line**. Single-line messages holding a backtick:
+            // **0 of 634.** So on this database the newline rule is not
+            // a proxy for "quotes a command name" — it is an exact
+            // cover of it, which is the empirical half of upstream's
+            // argument that a subject is one line and a body quotes
+            // commands constantly.
+            //
+            // # `\n` anywhere, and that is not the same as "has a body"
+            //
+            // `'\n' in inline`, so `-m $'subject\n'` — one line of text
+            // with a trailing newline — is **refused**, and this is the
+            // sharp case. The `-F` branch twelve lines up calls
+            // `trim_end_matches('\n')` and this branch does not, both
+            // of which are Python's; a port that factored the stripping
+            // out of the two branches would accept that message and
+            // commit it. Verified against the reference implementation
+            // in `tests/message_parity.rs` rather than argued here.
+            //
+            // A bare `\r` is *not* refused, for the same reason — the
+            // test is `\n` and nothing else. 0 of 2,088 live messages
+            // hold a CR without an LF, so that branch has no live
+            // instance in either direction; it is pinned because the
+            // failure mode is a later tidy-up reaching for
+            // `str::lines` or `is_whitespace` and inventing a third
+            // behaviour. Same shape as `only_ascii_digits_are_an_id`.
+            //
+            // # Upstream's one exemption has no caller here
+            //
+            // Python guards this with `and not getattr(args,
+            // 'message_is_internal', False)`, and the exemption is
+            // about **provenance** rather than trust: `publish`
+            // resolves its own `-m`/`-F` and then calls
+            // `VCSCommands.commit` in-process with a hand-built
+            // Namespace, so that string never passed through a shell
+            // and a newline in it means a real body from a file. Only
+            // `publish` sets the flag and nothing parses it from the
+            // command line.
+            //
+            // `publish` is not ported, and neither `commit` nor `vcs
+            // commit-staged` has an in-process caller here — both
+            // reach this function straight from a clap arm. So the
+            // parameter is deliberately absent rather than threaded
+            // through unused: there is no reachable input on which this
+            // port's unconditional guard and upstream's conditional one
+            // disagree. It arrives with `publish`, if `publish` ever
+            // does.
+            if inline.contains('\n') {
+                anyhow::bail!(
+                    "a multi-line message must come from a file, not -m.\n\
+                     \n\
+                     Inline messages are double-quoted shell strings, so every \
+                     backtick span in one is command-substituted before this program \
+                     sees it. The quoted word disappears, the rest of the message \
+                     renders normally, and the commit reports success — which is why \
+                     this is refused rather than warned about.\n\
+                     \n\
+                     Write it with a quoted heredoc, which disables substitution \
+                     entirely, and pass the file:\n\
+                     \n\
+                     \x20   cat > /tmp/msg.txt <<'EOF'\n\
+                     \x20   subject line\n\
+                     \n\
+                     \x20   Body prose, with `backticks`, $vars and ! all safe.\n\
+                     \x20   EOF\n\
+                     \x20   … -F /tmp/msg.txt\n\
+                     \n\
+                     Use -m for a one-line subject."
                 );
             }
             Ok(inline.to_string())
@@ -3289,20 +4563,52 @@ fn parse_via(via: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Resolve a project name to its whole row, not just its slug.
-///
-/// The `vcs` commands need the id — their queries filter on
-/// `c.project_id`, as the Python ones do — where every other command
-/// only needs the slug. Sharing [`resolve_project`]'s ambiguity
-/// formatting matters more than the two extra lines: the ●/○ listing is
-/// on stdout and has to read the same whichever command produced it.
 /// The per-file header both working-set diff forms print, which is
-/// Python's four `print`s with a `\n` on the last one.
-fn print_working_header(f: &templedb_db::WorkingFile) {
+/// Python's four `print`s with a `\n` on the last one — five since
+/// 2026-12-03, and `owner` is the fifth.
+///
+/// `owner` is `true` only for an unscoped `--staged`: it prints
+/// `Staged by: <session name or id>` between the state and the closing
+/// rule. The bare `vcs diff` form passes `false`, which is not a
+/// decision about layout but about the row — [`diff_working`]'s query
+/// selects no owner, so there is nothing to print and
+/// [`templedb_db::WorkingFile::session_name`] is `None` for a reason
+/// rather than by omission.
+///
+/// # The doc comment that used to be here
+///
+/// This function carried [`resolve_project_row`]'s doc comment, with
+/// its own one-line description welded onto the end of it, and
+/// `resolve_project_row` 260 lines below carried none. Step 60 found it
+/// by editing the function and moved it back. Worth a note rather than
+/// a silent fix: the two were adjacent when the comment was written and
+/// an insertion between them left the block on the wrong side, which is
+/// a failure mode no check in this tree looks for — `cargo doc` renders
+/// a wrong comment as happily as a right one.
+fn print_working_header(f: &templedb_db::WorkingFile, owner: bool) {
     let rule = "=".repeat(70);
     println!("{rule}");
     println!("File: {}", f.file_path);
     println!("State: {}", f.state);
+    if owner {
+        // `session_name or staged_by_session_id` — Python's `or`, so a
+        // row owned by a session whose name is NULL *or empty* falls
+        // back to the id. The second half is the reason this is
+        // `truthy` and not `is_some`: `vcs session start` with no
+        // `--name` leaves the column NULL, and the live table holds
+        // both NULL and `''`.
+        match truthy(f.session_name.as_deref()) {
+            Some(name) => println!("Staged by: {name}"),
+            // An owner id with no session row and no name: the id is
+            // what upstream prints, and `None` here would be a row the
+            // query cannot return — the predicate is
+            // `staged_by_session_id IS NOT NULL`.
+            None => match f.staged_by_session_id {
+                Some(id) => println!("Staged by: {id}"),
+                None => println!("Staged by: None"),
+            },
+        }
+    }
     println!("{rule}");
     println!();
 }
@@ -3334,23 +4640,76 @@ fn truthy(s: Option<&str>) -> Option<&str> {
 }
 
 /// `vcs diff <proj> --staged`.
+///
+/// `scope` is `--session`, as the pair the header needs: the string the
+/// caller typed and the live id it resolved to. `None` is the unscoped
+/// form, which is the one that labels each row by owner.
 fn diff_staged(
     store: &dyn templedb_db::Store,
     p: &templedb_db::Project,
     branch_id: i64,
+    scope: Option<(&str, templedb_db::SessionId)>,
     sbs: bool,
     no_color: bool,
 ) -> Result<i32> {
-    let files = templedb_db::staged_files(store, p.id, branch_id)?;
+    let files = templedb_db::staged_files(store, p.id, branch_id, scope.map(|(_, id)| id.get()))?;
     if files.is_empty() {
-        println!("No staged changes");
+        match scope {
+            // Both lines are on stdout upstream, `print` rather than
+            // `logger`, and exit 0: a scoped view with nothing in it is
+            // an answer, not a failure. The second line points at the
+            // unscoped form because that is the question the first
+            // answer provokes — and it names `<slug>` literally, as
+            // upstream does, rather than this project's slug.
+            Some((typed, id)) => {
+                println!("No staged changes for session {typed} (id {id})");
+                println!(
+                    "  Other sessions may still have work staged here; \
+                     see 'templedb vcs diff <slug> --staged'."
+                );
+            }
+            None => println!("No staged changes"),
+        }
         return Ok(0);
     }
-    println!("Staged changes for {}:", p.slug);
+    match scope {
+        Some((typed, id)) => println!("Staged changes for {} (session {typed}, id {id}):", p.slug),
+        None => {
+            println!("Staged changes for {}:", p.slug);
+            // The blend warning, and it counts *owners* rather than
+            // sessions that exist: a row whose `staged_by_session_id`
+            // names a deleted session is still a distinct owner here,
+            // because Python's set is built from the id column and not
+            // from the join. Printed only above one, so the common
+            // single-session case says nothing.
+            //
+            // Both of upstream's `print`s end in `\n` inside the
+            // f-string, so each is followed by a blank line. That is
+            // what the `println!()` after this match is: the header's
+            // blank line when there is no warning, and the warning's
+            // when there is one. The `println!()` here is the header's
+            // in the second case. Four lines for two, which is the
+            // cost of not restating the blank line twice.
+            let owners: BTreeSet<Option<i64>> =
+                files.iter().map(|f| f.staged_by_session_id).collect();
+            if owners.len() > 1 {
+                println!();
+                println!(
+                    "  {} files staged across {} sessions. Only the current session's \
+                     files would be committed — pass --session to scope this to one.",
+                    files.len(),
+                    owners.len()
+                );
+            }
+        }
+    }
     println!();
 
     for f in &files {
-        print_working_header(f);
+        // The owner line is printed only by the unscoped form: with
+        // `--session` every row has the same owner and the header
+        // already named it.
+        print_working_header(f, scope.is_none());
         match f.state.as_str() {
             "added" => {
                 // `staged_hash or current_hash` — Python's `or`, so an
@@ -3389,14 +4748,19 @@ fn diff_staged(
             }
             "modified" => {
                 let old = templedb_db::last_committed_content(store, f.file_id)?;
-                // The new side is `current_hash` and the label says
-                // `(staged)`. That mismatch is Python's and is argued
-                // on `staged_files` — the staged hash is right there in
-                // the row and unused.
-                let new = match truthy(f.current_hash.as_deref()) {
-                    Some(h) => templedb_db::content_by_hash(store, h)?,
-                    None => None,
-                };
+                // `staged_hash or current_hash`, the same expression
+                // the `added` branch above uses — which is the whole
+                // of step 60's behavioural change. This branch read
+                // `current_hash` alone and labelled it `(staged)` on
+                // both sides until Python commit `C5810C28B8903AC4`;
+                // the mismatch was reported here for a month and is
+                // now fixed upstream, so reproducing it would be the
+                // divergence. See `staged_files`.
+                let new =
+                    match truthy(f.content_hash.as_deref()).or(truthy(f.current_hash.as_deref())) {
+                        Some(h) => templedb_db::content_by_hash(store, h)?,
+                        None => None,
+                    };
                 if let Some(n) = truthy(new.as_deref()) {
                     print_diff(
                         old.as_deref().unwrap_or(""),
@@ -3449,7 +4813,10 @@ fn diff_working(
     }
 
     for f in &files {
-        print_working_header(f);
+        // `false`: the bare form's query selects no owner, and upstream
+        // prints no owner line here either — `Staged by:` belongs to
+        // `--staged`, which is the only form whose rows have one.
+        print_working_header(f, false);
         if f.state == "deleted" {
             let old = templedb_db::last_committed_content(store, f.file_id)?;
             match truthy(old.as_deref()) {
@@ -3501,6 +4868,13 @@ fn diff_working(
     Ok(0)
 }
 
+/// Resolve a project name to its whole row, not just its slug.
+///
+/// The `vcs` commands need the id — their queries filter on
+/// `c.project_id`, as the Python ones do — where every other command
+/// only needs the slug. Sharing [`resolve_project`]'s ambiguity
+/// formatting matters more than the two extra lines: the ●/○ listing is
+/// on stdout and has to read the same whichever command produced it.
 fn resolve_project_row(
     store: &dyn templedb_db::Store,
     pattern: &str,
@@ -3518,6 +4892,16 @@ fn resolve_project_row(
 
 /// Resolve a user-supplied project name to a slug, reporting ambiguity
 /// the way the Python matcher does (● for a strong match, ○ for weak).
+/// `", ".join(xs[:3])` — the three-item preview `checkout-gc` prints.
+///
+/// Three and not all of them because the list is unbounded: the bza
+/// workspace this ran against on 2026-11-30 held 43 stale files. The
+/// count beside it is the full one, so the preview truncating does not
+/// hide the size.
+fn first_three<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    items.take(3).collect::<Vec<_>>().join(", ")
+}
+
 fn resolve_project(store: &dyn templedb_db::Store, pattern: &str) -> Result<String> {
     match templedb_db::match_project(store, pattern)? {
         ProjectLookup::Found(p) => Ok(p.slug),

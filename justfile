@@ -67,7 +67,41 @@ lint:
 test:
     cargo test --workspace
 
-# The CPython oracles. Two of them now:
+# Every schema this port writes by hand, against the live one, column by
+# column. `#[ignore]`d in `cargo test` because it needs the live SQLite
+# file as its reference *schema* rather than as data, which is a reason
+# no other `#[ignore]` in this tree has.
+#
+# This recipe is the half of step 51 that the first draft of step 51 left
+# out, and it is recorded rather than quietly added because the omission
+# is the exact failure the header comment of this file is about. The
+# check was written, documented in three places and wired into nothing:
+# `cargo test` skips an `#[ignore]`, `just check` did not name it, and
+# `nix flake check` has no live database to run it against. So the one
+# assertion the step existed for was the one thing no gate made.
+#
+# It runs BEFORE `oracle`, and the reason is substance rather than the
+# 0.15 s. `tree_parity`'s four generated databases are built from the
+# schemas this checks, so a wrong column there makes CPython answer
+# about a table upstream does not have and the oracle then reports this
+# port's faithful reproduction as the divergence. A finding has to
+# arrive before the check it would mislead, not after it.
+#
+# No `cd` into the crate, unlike `oracle`: this target resolves both
+# sides absolutely — the source walk from CARGO_MANIFEST_DIR, the
+# database from `db_path()` — so it is the same check from any
+# directory, and `-p` is what makes `--test` unambiguous in a workspace.
+#
+# It prints the two figures it compared, for the reason the sweep does
+# and `oracle` no longer tries to: a count written in a comment here is
+# a claim nothing can check, and a count the recipe emits is the one
+# that cannot be stale.
+
+# Hand-written schemas vs the live one, column by column (needs the live DB).
+schema-check:
+    cargo test -p templedb-db --test schema_subset -- --ignored --nocapture
+
+# The CPython oracles. Four of them now:
 #
 #   difflib_parity  ~700 generated cases, repeated-block tie-breaks and
 #                   this repository's own source, through both the
@@ -75,27 +109,92 @@ test:
 #   clock_parity    2,000 timestamp pairs through SQLite's julianday and
 #                   Python's _age_hint, half of them landing on an exact
 #                   truncation boundary.
+#   classify_parity 24,757 generated paths through `classify_path` and
+#                   `is_ignored_path`, plus both table lengths.
+#   tree_parity     every tree TempleDB owns, through
+#                   `FileScanner.scan_directory` -- the membership rule
+#                   and, since step 39, the whole `ScannedFile` record.
+#                   Plus the three tables the membership rule is a
+#                   function of, 5,610 generated cases through
+#                   `extract_component_name` and `count_lines`, and
+#                   every one of the 1,112,064 code points through
+#                   Python's `\w` and `\s`.
 #
-# Both are `#[ignore]`d in `cargo test` because they shell out to
-# python3, so they need their own invocation. Run from the crate
+#                   Since step 41 it also drives a second Python
+#                   module, `importer.content`: every member of every
+#                   tree plus 1,003 generated cases through
+#                   `ContentStore.read_file_content`, its
+#                   `BINARY_EXTENSIONS` table, and the code points
+#                   `str.lower()` folds into ASCII. Same file because
+#                   the content record is taken over the member list
+#                   the scan returns, so the two share a fence.
+#
+#                   And since step 42 a third, `cli.commands.commit`:
+#                   `_scan_changes` over every (project, tree) pair the
+#                   `checkouts` table names, plus one crossed pair per
+#                   project. It is the one oracle here that needs the
+#                   live DATABASE as well as the live trees, and so the
+#                   one that fences both -- a tree digest per root and a
+#                   fingerprint of every row the answer reads.
+#
+#                   This list stopped at the third module for four
+#                   steps while the target grew two more --
+#                   `repositories.checkout_repository` (steps 43/44)
+#                   and `services.system_service` (steps 46/47) -- so
+#                   read the README's *Layout* for the current set
+#                   rather than this comment, which is prose nothing
+#                   counts. Step 57 added the fifth,
+#                   `importer.WorkingStateDetector`: fifteen generated
+#                   (database, tree) pairs through `detect_changes`,
+#                   comparing both its stdout and the
+#                   `vcs_working_state` rows it writes against a port
+#                   that writes nothing.
+#
+# All four are `#[ignore]`d in `cargo test` because they shell out to
+# an interpreter, so they need their own invocation. Run from the crate
 # directory because `real_source_files_diff_identically` reads
 # `src/difflib.rs` by relative path.
 
-# The CPython oracles: difflib, the clock and the path classifier
-# (needs python3; the third also needs `templedb` on PATH).
+# The CPython oracles: difflib, the clock, the path classifier and the
+# tree scanner (needs python3; the last two also need
+# `templedb` on PATH).
 #
-# The third is the one that made this recipe differ from the flake's
-# `checkPhase`. `classify_parity` imports `importer.scanner` out of the
-# installed `templedb` package -- it reads the PYTHONPATH that package's
-# own launcher exports, so it diffs against the same `scanner.py` the
-# parity sweep's `templedb` runs -- and a Nix sandbox has neither the
-# package nor the launcher. So it runs here, where `just sweep` already
-# requires `templedb` on PATH, and not there. See the comment in
-# flake.nix.
+# The last two are what makes this recipe differ from the flake's
+# `checkPhase`. Both import out of the installed `templedb` package --
+# they read the PYTHONPATH that package's own launcher exports, so they
+# diff against the same `scanner.py` the parity sweep's `templedb`
+# runs -- and a Nix sandbox has neither the package nor the launcher.
+# So they run here, where `just sweep` already requires `templedb` on
+# PATH, and not there. See the comment in flake.nix.
+#
+# `tree_parity` also reads its *interpreter* out of that launcher
+# rather than taking `python3` from PATH, because step 39 measured that
+# they are not the same program: the launcher execs 3.13.15, the dev
+# shell has 3.14.7, and `pathlib.PurePath.suffix` was rewritten between
+# them. The other three still use `python3`; see the README's
+# *Known gaps*.
+#
+# `tree_parity` is the one oracle run `--release`, which is a
+# measurement rather than a preference: it sha256s 1.6 GB across 254
+# live trees and twice more for the fence, and that is 306 seconds
+# unoptimized against 63 optimized when it was one test.
+#
+# This said "it is now eleven, and the wall clock for the whole target
+# is less than the sum of its five fleet passes" until 2026-11-25, when
+# the target held 20 tests rather than 11 and step 47 took it to 22.
+# Both numbers are gone rather than corrected, for the reason the next
+# comment down states about the sweep's row count: nothing counts
+# either of them, so no number written here can be checked. What is
+# still true is the shape -- the whole target costs less than the sum
+# of its live-fleet passes, because cargo test's default thread pool
+# overlaps them. It costs nothing in
+# `just check`, because `sweep` already depends on `build` and builds
+# the same profile.
 oracle:
     cd crates/templedb-db && cargo test --test difflib_parity -- --ignored
     cd crates/templedb-db && cargo test --test clock_parity -- --ignored
     cd crates/templedb-db && cargo test --test classify_parity -- --ignored
+    cd crates/templedb-db && cargo test --release --test tree_parity -- --ignored
 
 # Every implemented invocation, diffed against the Python templedb, plus
 # `summary` compared one pane at a time — its whole stdout can never
@@ -111,6 +210,189 @@ oracle:
 # written here can be checked by anything, and the sweep prints the
 # number it actually ran. Where the gate cannot count, prefer not to
 # claim — see the README's *Counting what the gate claims*.
+
+# `vcs diff --staged` against the Python `templedb`, on generated
+# databases. Step 60's harness, and the first one here whose two sides
+# are both *binaries*.
+#
+# It is separate from `sweep` rather than a stage inside it because the
+# two differ in what they can choose. The sweep diffs the live database
+# and so can only ask what the live rows happen to make askable; this
+# builds the rows. Step 60 needed that: counted on 2026-12-04, the live
+# file holds two staged rows, both with a NULL `content_hash`, which is
+# precisely the shape in which the bug upstream fixed and the fix that
+# replaced it produce the same output. The sweep cannot tell them apart
+# and says so by agreeing.
+#
+# `--ignored` because it needs `templedb` on PATH as the reference
+# implementation, which `cargo test` cannot promise. Before `oracle`,
+# for the same ordering reason `schema-check` is before it: this is the
+# cheaper and more specific check of the two, and a finding has to
+# arrive before the slower check it would explain.
+
+# `vcs diff --staged` vs Python on generated databases (needs `templedb` on PATH).
+staged-oracle:
+    cargo test -p templedb-cli --test staged_parity -- --ignored --nocapture
+
+# `summary`'s doctor pane, binary against binary, on ten generated
+# databases. Step 74's harness, and the third here whose reference side
+# is the installed executable rather than the `templedb` package.
+#
+# It is separate from `sweep` for `staged-oracle`'s reason rather than
+# `message-oracle`'s: the sweep already diffs this pane against Python
+# and cannot choose its input. Step 73 measured the cost of that with
+# seven sabotages, and two of the seven were invisible to the sweep —
+# including the pane's headline number, because `len(recorded ∩ live)`
+# equals `len(live)` whenever `never_run` is empty, and on live data it
+# is. The three branches that go with it are reachable only from a
+# database somebody built: a roster check that has never run, a
+# database of retired rows only, and a pane dated by a live check while
+# a ghost sits older than all of them.
+#
+# After `staged-oracle` and before `status-oracle`. It costs more than
+# the two targets above it because each of its ten cases starts two
+# whole `summary` processes over two generated files, and less than
+# `status-oracle`, which drives the interpreter per arm.
+#
+# No fence and no retry, which for a pane rendering ages is a claim
+# rather than an omission: every fixture row is stamped
+# `datetime('now', '-N days', '-12 hours')` or `-10 minutes`, so the
+# figure on stdout is twelve hours from the nearest boundary or is not
+# printed at all. See the module doc — a hand-rolled one-shot diff with
+# no such fence is what produced step 73's one false `DIFFERS`.
+
+# `summary`'s doctor pane vs Python on generated databases (needs `templedb` on PATH).
+doctor-oracle:
+    cargo test -p templedb-cli --test doctor_parity -- --ignored --nocapture
+
+# `-m` / `-F` resolution against Python, both sides binaries. Step 61's
+# harness, and the second here whose reference side is an executable.
+#
+# It is separate from `sweep` for a reason the staged oracle's comment
+# does not have, and the reason is the sweep's row FORMAT rather than
+# the live data. A row is expanded unquoted, so the shell word-splits it
+# on $IFS — space, tab and newline — and the one argument the multi-line
+# `-m` guard is a function of is an argument containing a newline. No
+# row in that array can spell it.
+#
+# The sweep would also be blind to the guard if it could: every refusal
+# on this path is exit 1 with empty stdout, which is the sweep's whole
+# contract, so it reported agreement for the three weeks the guard was
+# missing. This target widens the comparison to the refusal TEXT, which
+# is the only place in the tree that does — see the module doc for the
+# two normalisations it needs and why they are named rather than loose.
+#
+# Needs no database and nothing it could write: `resolve_message` is the
+# first thing both commands do. `--ignored` is only about `templedb`
+# being on PATH. Before `staged-oracle` because it is the cheaper of the
+# two and needs strictly less.
+
+# `-m` / `-F` message resolution vs Python, binary against binary (needs `templedb` on PATH).
+message-oracle:
+    cargo test -p templedb-cli --test message_parity -- --ignored --nocapture
+
+# `doctor::CHECK_NAMES` against `EntityCommands().CHECK_NAMES`. Step 73's
+# harness, and the cheapest target in this file at well under a second:
+# two interpreter starts and no database at all.
+#
+# First of the oracles, ahead of `message-oracle`, and the ordering is
+# the usual one made for an unusual reason. It is not only that it is the
+# cheapest; it is that a red here explains a red in `sweep` six stages
+# later. **This said "four" from the day it was written until
+# 2026-12-16 and was wrong on both days**: `check`'s list had
+# `message-oracle`, `staged-oracle`, `status-oracle`, `oracle` and
+# `sweep` after this recipe, which is five, and step 74's
+# `doctor-oracle` makes it six. Counted off the list rather than
+# incremented, because incrementing a wrong number keeps it wrong —
+# the README's *prose counts go stale* applied to a comment nothing
+# checks, which is every number in this file. `summary`'s doctor pane prints `len(live)` and partitions the
+# recorded rows by roster membership, so a roster that has fallen behind
+# upstream moves the pane and the sweep's summary row is where that
+# surfaces. Running the specific check before the general one means the
+# failure arrives with the name of the check that moved rather than as a
+# byte diff.
+#
+# **A red here is upstream moving, not this port regressing.** The roster
+# is a hand-written restatement of upstream's list — this port runs none
+# of the 55 checks, so it has nothing to derive one from — and the names
+# change as checks are written and retired. Of the six distinct revisions
+# of `cli/commands/entity.py` installed on 2026-12-15, the newest carries
+# 55 and the next carries 51, and they differ in six names.
+# The remedy is to copy the new list into
+# `crates/templedb-db/src/doctor.rs` and to say in the README what the
+# pane now prints; the assertion message says so too.
+#
+# Needs no database, and asserts that rather than assuming it:
+# `TEMPLEDB_PATH` is pointed at a path that cannot exist, so a reference
+# that reached for a store fails here instead of opening the live one.
+# `TEMPLEDB_SESSION` and `TEMPLEDB_SESSION_ID` are removed per
+# invocation, which is `status-oracle`'s precaution for its reason.
+
+# The invariant roster vs CPython's own check list (needs `templedb` on PATH).
+roster-oracle:
+    cargo test -p templedb-db --test roster_parity -- --ignored --nocapture
+
+# `get_status`'s four lists and the `--all` grouping against CPython's
+# own `VCSService`, over twelve generated SQLite databases. Step 62's
+# harness.
+#
+# It is separate from `sweep` for the plainest reason any of these four
+# targets has, and it is not the sweep's fault: **there is no command**.
+# `templedb-rs vcs status` does not exist — the renderer, `_active_merges`
+# and the `--refresh` write all stand between these two functions and a
+# subcommand — so there is no invocation for a sweep row to spell. The
+# sweep diffs stdout and this layer has none yet.
+#
+# In `oracle`'s family rather than beside `staged-oracle` and
+# `message-oracle`: the reference here is CPython importing the
+# `templedb` package through the launcher's own PYTHONPATH, which is
+# `classify_parity` and `tree_parity`'s shape, not the two
+# binary-against-binary targets'. Kept as its own recipe rather than a
+# fifth line inside `oracle` because `oracle`'s fourth line is the
+# 1,580-second `tree_parity` run, and a nine-second check that could
+# fail has no business waiting behind it.
+#
+# Writes nothing it did not create: every arm builds its own database
+# under a `scratch::claim`ed root, and one arm's reference
+# implementation really does insert a session row — which is the whole
+# point of it, and the reason it is a generated file and not the live
+# one. `TEMPLEDB_SESSION` and `TEMPLEDB_SESSION_ID` are *removed* per
+# invocation, not overwritten, so a developer's exported session cannot
+# aim the reference at the live store.
+
+# `get_status` + `vcs status --all` vs CPython's VCSService on generated databases.
+status-oracle:
+    cargo test -p templedb-db --test status_parity -- --ignored --nocapture
+
+# `commit`'s conflict gate through BOTH shipping binaries, over five
+# generated fixtures. Step 66's harness, and the only target here that
+# runs the port's `commit` binary at all.
+#
+# It is NOT in `check`, and that is the one recipe-placement decision in
+# this file made by a limitation rather than by cost. The port's `commit`
+# cannot read SQLite: `commit_tree` resolves `write_target()` and
+# connects a `PgStore` before it resolves the workspace path, so the
+# reference side is a generated SQLite file and the port's side is a
+# generated project in the scratch Postgres. One of the two sides needs
+# a server, so `check` -- the no-Postgres gate -- cannot have this.
+#
+# PG_SCRATCH, never PG_PARITY_*, and for `write-test`'s reason doubled:
+# `mirror` opens parity with TRUNCATE, and this target's own sabotage
+# runs are how its arms were sized -- a sabotaged `commit` binary really
+# does write, which is why every arm digests both databases before and
+# after. The arms also run with --test-threads=1: both tests build the
+# same five fixtures under one project slug, so two of them in parallel
+# would each tear down the other's rows.
+#
+# After `status-oracle` and before `oracle`: it is the slowest of the
+# binary-against-binary targets at ~7 s, because each arm starts two
+# processes and builds two databases, and it is still three orders off
+# `tree_parity`.
+
+# `commit`'s conflict gate, binary against binary (needs `templedb` on PATH and a server).
+gate-oracle:
+    TEMPLEDB_WRITE_URL="{{PG_SCRATCH}}" \
+        cargo test -p templedb-cli --test gate_parity -- --ignored --nocapture --test-threads=1
 
 # Every implemented invocation plus summary's panes, diffed against the Python templedb.
 sweep: build
@@ -132,7 +414,7 @@ build:
     cargo build --release
 
 # Everything that needs SQLite and Python but not Postgres.
-check: fmt-check lint test oracle sweep
+check: fmt-check lint test schema-check roster-oracle message-oracle staged-oracle doctor-oracle status-oracle oracle sweep
 
 # Only the half `nix flake check` can run without a live database.
 check-hermetic:
@@ -143,17 +425,38 @@ check-hermetic:
 # `check` has never been the whole gate and reading it as one is the
 # mistake this recipe exists to prevent: it runs the unit tests, the
 # oracles and the Python sweep, and it does NOT run the cross-backend
-# sweep, the mirror freshness check or the write tests. Those three are
-# the only verification the write path has — a write cannot be
-# byte-diffed against Python, ever — so a gate that skipped them was
-# skipping the newest and least-settled third of the port.
+# sweep, the mirror freshness check, the gate oracle or the write
+# tests. Those four are the only verification the write path has — a
+# write cannot be byte-diffed against Python, ever — so a gate that
+# skipped them was skipping the newest and least-settled third of the
+# port.
+#
+# `gate-oracle` is the fourth and it arrived 2026-12-09 as the first
+# entry in that list that is NOT a cross-read: it byte-diffs a write
+# command's refusal against CPython's, which is possible only because a
+# refusal returns before the transaction. It is here rather than in
+# `check` because the port's half of it needs a server, not because the
+# comparison needs one — see its own comment.
+#
+# `backend-test` arrived 2026-12-16 and is the first entry here that is
+# NOT about the write path at all, which is why the sentence above
+# still says four. It compares two arms of a READ on an input the live
+# database has never held, so it is in this recipe for the one reason
+# its subject needs a server and for no reason to do with writes. If
+# anything else joins it, that paragraph needs two lists.
 #
 # Needs a running cluster (`just pg-up`) and refreshes the mirror on
 # the way through, because `sweep-pg` refuses a stale one.
 #
 # Ordered cheapest-first so a failure arrives early: formatting and
-# lints, then hermetic tests, then the interpreter oracles, then the two
-# sweeps, then the writes.
+# lints, then hermetic tests, then the schema check, then the
+# interpreter oracles, then the gate oracle, then the two sweeps, then
+# the writes.
+#
+# The schema check is the one position in that list set by something
+# other than cost — see its own comment. It is also the only entry here
+# that neither `check` nor this recipe could run before 2026-11-27,
+# because for the length of one draft it was in no recipe at all.
 #
 # `pg-check` is deliberately NOT in this list, and it was for one
 # revision. It asks whether the mirror is current and exits 4 when it
@@ -164,7 +467,7 @@ check-hermetic:
 # question is already answered here, by the step that can fix it.
 # Keep `pg-check` for the question it is actually for: "is the mirror
 # I am about to read by hand still a copy?"
-check-all: fmt-check lint test oracle sweep sweep-pg-fresh write-test
+check-all: fmt-check lint test schema-check roster-oracle message-oracle staged-oracle doctor-oracle status-oracle gate-oracle oracle sweep sweep-pg-fresh backend-test write-test
 
 # --- Postgres ---------------------------------------------------------
 #
@@ -351,6 +654,88 @@ pg-verify-ro:
 write-test:
     TEMPLEDB_WRITE_URL="{{PG_SCRATCH}}" \
         cargo test --test write_parity -- --ignored --test-threads=1
+
+# The dialect-split reads, each on a shape the live database has never
+# held (needs a server).
+#
+# Steps 75 through 81, and the only target here whose reference is the
+# *other arm*. Five functions rather than one file, which is why this
+# comment no longer says "the dialect-split `summary` reads" as it did
+# until step 77: `summary.rs`'s `invariant_results`, `fleet_reconciles`
+# and `hygiene`, `entities.rs`'s `membership`, and `search.rs`'s term
+# escaping. With the fifth, every dialect split in the library is
+# compared here.
+#
+# Two of the five are not the same kind of comparison as the other three
+# and the difference decides what a green run means: their two arms are
+# deliberately *not* given the same bytes, because `mirror` escapes
+# every text column on the way into Postgres. `search.rs` answers that by
+# escaping the term on one arm only, so that fixture reproduces `mirror`
+# rather than declaring one input. `hygiene` does not answer it at all:
+# on two of its seven cases the arms return different slugs, so that half
+# asserts the *set* of differing cases instead of agreement. See the
+# section comments in the target.
+#
+# `sweep-pg` compares the two backends on the live database, and for the
+# first two the arms differ only where that database is flat --
+# `invariant_results` only on a tie, which `invariant_checks` has never
+# held (0 of 56 check names over 20,577 rows, 2026-12-16), and
+# `fleet_reconciles` on three shapes `fleet_machines` and
+# `reconcile_runs` between them have none of (2026-12-17). So this
+# generates them and compares there.
+#
+# `membership` is the exception, and step 77 measured that rather than
+# assuming it: the live sweep *does* reach that split, at two of the
+# seven buckets, and every sabotage the six generated cases catch the
+# live gate catches too. What is generated here is the five wider
+# buckets and the `--via` widths of one and three, which the sweep's one
+# `--via` row has none of.
+#
+# PG_SCRATCH, never PG_PARITY_*, and here the reason is sharper than
+# `write-test`'s: the parity database is the one `sweep-pg` reads, so a
+# generated tied row left in it would make the cross-backend sweep
+# disagree with the Python sweep about a row neither implementation
+# wrote.
+#
+# --test-threads=1: all thirteen tests clear and refill the same id
+# band, in nine tables -- `invariant_checks`, `fleet_machines`,
+# `reconcile_runs`, `entities`, `relations`, `projects`,
+# `project_files`, `content_blobs` and `file_contents` -- so in parallel
+# each would be reading the others' rows. Still nine tables at thirteen
+# tests: step 81's `hygiene` half and step 82's `entity search` half
+# both read `entities`, which the `membership` half already uses, and
+# both reuse `GRAPH_SCHEMA` rather than declaring their own.
+#
+# Serial execution is load-bearing for step 82's half in a way it is not
+# for the others, and the reason is worth naming: `search_entities` is
+# the only query in that file with **no id filter** -- it scans the
+# whole table -- so a row another half left behind would be a match
+# rather than a primary-key collision. That half narrows by a `kind` no
+# other row carries for exactly that reason. Measured: removing the
+# `kind` clause catches nothing, 3 runs of 3, because serial execution
+# already leaves the table empty when it runs. The narrowing is what
+# keeps that true under a future `--test-threads` change.
+#
+# `content_blobs` is the one keyed by text rather than by an id, so
+# step 78's rows are cleared by an `escapes-` prefix instead; the 112
+# rows other targets leave in that table are left alone, which they can
+# be, because they have no `file_contents` row and `search_content`
+# reads the join.
+#
+# Before `write-test` rather than after, which is this file's
+# cheapest-first rule. Re-measured 2026-12-22 with nothing to rebuild on
+# either side, five consecutive runs of the thirteen tests:
+# 1.47 / 1.47 / 1.47 / 1.52 / 1.47 s, against `write-test` at 4-6 s over
+# three. Step 82's two tests added about 0.19 s to step 81's eleven at
+# 1.24-1.34 s, step 81's two added about 0.28 s to step 80's nine at
+# 0.98-1.04 s, and step 78's five cases added 0.30 s to step 77's
+# 0.79 s before that. **The figure is not the point and goes stale every
+# time a half is added** — the ordering the rule decides has held at
+# every figure yet recorded, because the gap is a factor of three or
+# four and the increments are tenths.
+backend-test:
+    TEMPLEDB_WRITE_URL="{{PG_SCRATCH}}" \
+        cargo test -p templedb-db --test backend_parity -- --ignored --nocapture --test-threads=1
 
 # Create the write-scratch schema from the subset DDL (first run).
 #

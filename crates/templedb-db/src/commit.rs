@@ -102,7 +102,14 @@ use crate::session::SessionId;
 ///
 /// Only honest for an actual deletion, which is what guard 3 is about —
 /// see [`check_committable`].
-const DELETED: &str = "DELETED";
+///
+/// `pub(crate)` since step 52, for `treecommit`'s per-file writers.
+/// Shared and not re-spelled: both commands put this exact string in
+/// this exact column, upstream writes it as a literal in four places,
+/// and it is the value `link_intent_to_commit` matches an intent's
+/// `new_content_hash` against — so two copies could make a deletion
+/// claim an intent on one path and not the other.
+pub(crate) const DELETED: &str = "DELETED";
 
 /// What a caller may vary about a commit.
 ///
@@ -207,7 +214,12 @@ fn short(hash: &str) -> String {
 /// The exponent forms Python switches to (`1e+16` and above, `1e-05` and
 /// below) are not reproduced and cannot be reached: the argument is
 /// seconds since 1970.
-fn python_float(v: f64) -> String {
+///
+/// `pub(crate)` since 2026-11-26: `templedb commit <slug> <dir>` mints
+/// its id from a *different* four fields and the same `time.time()`, so
+/// the two hash functions share this and nothing else. See
+/// [`crate::treecommit::tree_commit_hash`].
+pub(crate) fn python_float(v: f64) -> String {
     let s = format!("{v}");
     if s.contains('.') || s.contains('e') || s.contains("inf") || s.contains("NaN") {
         s

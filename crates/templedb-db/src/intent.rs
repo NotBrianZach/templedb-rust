@@ -722,6 +722,11 @@ pub fn create_intent(
         crate::fileset::Content::Text(content),
         &new_content_hash,
         content.len() as i64,
+        // The same `now` the `edit_intents` row above carries, which is
+        // one statement's worth tighter than Python: its intent row
+        // names `datetime('now')` and its blob lets the column default,
+        // so the two can land a second apart.
+        &now,
     )?;
 
     Ok(Created {

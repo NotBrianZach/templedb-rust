@@ -787,9 +787,26 @@ pub struct WorkingFile {
     /// LEFT JOIN so a file with no current row still appears.
     ///
     /// `None` for the unstaged form, which does not select it. Present
-    /// for `--staged`, which uses it as the new side — and that is the
-    /// bug documented on [`staged_files`], not a design choice.
+    /// for `--staged`, where it is the **fallback** behind
+    /// [`WorkingFile::content_hash`] and not the new side — which is
+    /// the change step 60 made; see [`staged_files`].
     pub current_hash: Option<String>,
+    /// `vcs_working_state.staged_by_session_id`.
+    ///
+    /// `None` for the unstaged form, which does not select it. For
+    /// `--staged` the query's own predicate makes it `NOT NULL`, so a
+    /// `None` here is unreachable from [`staged_files`] — the `Option`
+    /// is the union's cost rather than a state.
+    pub staged_by_session_id: Option<i64>,
+    /// `vcs_sessions.name` for the owning session, through a LEFT JOIN.
+    ///
+    /// `None` when the row's owner is an id with no session row, which
+    /// the live database reaches: `staged_by_session_id` carries no
+    /// foreign key and `vcs session gc` deletes rows out from under it.
+    /// Python renders `session_name or staged_by_session_id`, so the id
+    /// is what prints then — the reason this is carried beside the id
+    /// rather than resolved to one string here.
+    pub session_name: Option<String>,
 }
 
 /// Staged rows for one project and branch, as `vcs diff --staged`
@@ -805,53 +822,92 @@ pub struct WorkingFile {
 /// re-adding a tombstoned path fires it — so this holds for deleted
 /// rows too.
 ///
-/// # Not session-scoped, which is worth noticing
+/// # Session-scoped only when asked, and not by default
 ///
-/// The predicate is `staged_by_session_id IS NOT NULL` — *any* session.
-/// `vcs commit-staged` scopes to one session and refuses to include
-/// another's rows, so the two commands disagree about what "staged"
-/// means: this shows work a commit would not take. Reproduced because
-/// it is Python's, and flagged because a caller reading this output as
-/// "what my next commit will contain" is reading it wrong.
+/// With `session` `None` the predicate is `staged_by_session_id IS NOT
+/// NULL` — *any* session. `vcs commit-staged` scopes to one session and
+/// refuses to include another's rows, so the two commands disagree
+/// about what "staged" means: the unscoped form shows work a commit
+/// would not take. That is still Python's default, and upstream's
+/// answer to it since 2026-12-03 is not to change the default but to
+/// *label* each row with its owner and offer `--session` to narrow it.
+/// Both are carried here: [`WorkingFile::session_name`] is the label
+/// and `session` is the filter.
 ///
-/// # The `staged_hash` Python selects and does not use
+/// # The `staged_hash` Python selected and did not use — fixed upstream
 ///
-/// Python's query aliases `ws.content_hash AS staged_hash` and then
-/// uses it in exactly one of its three branches — `'added'`, as
-/// `staged_hash or current_hash`. The `'modified'` branch builds its
-/// new side from `current_hash` alone and labels it `(staged)`.
+/// Python's query has always aliased `ws.content_hash AS staged_hash`
+/// and, until 2026-12-03, used it in exactly one of its three branches:
+/// `'added'`, as `staged_hash or current_hash`. The `'modified'` branch
+/// built its new side from `current_hash` alone and labelled it
+/// `(staged)`.
 ///
-/// Since `ws.content_hash` is the staged hash and
+/// Since `ws.content_hash` is what the session staged and
 /// `file_contents.is_current` is what the database currently holds,
-/// those are different things whenever a workspace edit has not been
-/// written back — and measured on the live database 2026-10-31, **all
-/// three staged rows diverge**: two carry a NULL staged hash and one
-/// has a genuinely different one. So every `--staged` diff of a
-/// modified file currently labels the database's bytes `(staged)`.
+/// those are different things whenever anything rewrites the file after
+/// staging. This port reproduced the bug deliberately — the command's
+/// output is the contract — and reported it. **Python commit
+/// `C5810C28B8903AC4` fixed it**, with a commit message making this
+/// document's own argument: rendering current content under a
+/// `(staged)` label makes the command assert something false about the
+/// row it is describing. So reproducing it stopped being the parity and
+/// became the divergence, and step 60 followed.
 ///
-/// This port reproduces it, because the command's output is the
-/// contract and a byte diff is the only thing proving the rest of the
-/// renderer right. It is reported rather than fixed here, and the
-/// sibling function makes the case: [`changed_files`]'s renderer, two
-/// screens away in the same file upstream, builds its new side from
-/// `ws.content_hash` and labels it `(working)` — correctly.
+/// Both branches now prefer the staged hash. The query is unchanged by
+/// that — it selected both hashes all along — so what moved is the
+/// renderer and this comment.
+///
+/// # Why the live database cannot check it
+///
+/// Measured 2026-12-04 over every staged row in the live file: **2
+/// rows, one project, one owner, both `modified`, and both with a NULL
+/// `content_hash`**. A NULL staged hash falls through `staged_hash or
+/// current_hash` to exactly the hash the old code used, so the fix is
+/// invisible on live data and so is the regression. The row that used
+/// to pin it — `regr-test`'s single staged row, which carried a
+/// genuinely different staged hash on 2026-10-31 — has since been
+/// committed and is gone, which is this README's *no safe window* rule
+/// arriving from the other direction: a row chosen because it was sharp
+/// stopped existing.
+///
+/// Checked on a generated database instead, through both shipping
+/// binaries: `crates/templedb-cli/tests/staged_parity.rs`.
 pub fn staged_files(
     store: &dyn Store,
     project_id: i64,
     branch_id: i64,
+    session: Option<i64>,
 ) -> Result<Vec<WorkingFile>> {
+    // Python appends `AND ws.staged_by_session_id = ?` to the SQL and
+    // the parameter to the tuple, so the scoped and unscoped forms are
+    // two statements. Built the same way here rather than as one
+    // statement with `(?3 IS NULL OR ...)`: the two plans differ, and a
+    // predicate that is a no-op for one caller is the shape that made
+    // `last_committed_content`'s unused `branch_id` worth removing.
+    let clause = match session {
+        Some(_) => "AND ws.staged_by_session_id = ?3",
+        None => "",
+    };
+    let mut params = vec![Value::from(project_id), Value::from(branch_id)];
+    if let Some(id) = session {
+        params.push(Value::from(id));
+    }
     let rows = store
         .query(
-            "SELECT ws.file_id, ws.state, ws.content_hash, pf.file_path,
-                    fc.content_hash
-               FROM vcs_working_state ws
-               JOIN project_files pf ON ws.file_id = pf.id
-               LEFT JOIN file_contents fc
-                      ON fc.file_id = ws.file_id AND fc.is_current = 1
-              WHERE ws.project_id = ?1 AND ws.branch_id = ?2
-                AND ws.staged_by_session_id IS NOT NULL
-              ORDER BY pf.file_path",
-            &[Value::from(project_id), Value::from(branch_id)],
+            &format!(
+                "SELECT ws.file_id, ws.state, ws.content_hash, pf.file_path,
+                        fc.content_hash, ws.staged_by_session_id, s.name
+                   FROM vcs_working_state ws
+                   JOIN project_files pf ON ws.file_id = pf.id
+                   LEFT JOIN file_contents fc
+                          ON fc.file_id = ws.file_id AND fc.is_current = 1
+                   LEFT JOIN vcs_sessions s ON s.id = ws.staged_by_session_id
+                  WHERE ws.project_id = ?1 AND ws.branch_id = ?2
+                    AND ws.staged_by_session_id IS NOT NULL
+                    {clause}
+                  ORDER BY pf.file_path"
+            ),
+            &params,
         )
         .context("listing staged files")?;
     rows.iter()
@@ -862,6 +918,8 @@ pub fn staged_files(
                 content_hash: r.get_opt_string(2)?,
                 file_path: r.get_string(3)?,
                 current_hash: r.get_opt_string(4)?,
+                staged_by_session_id: r.get_opt_i64(5)?,
+                session_name: r.get_opt_string(6)?,
             })
         })
         .collect()
@@ -872,8 +930,10 @@ pub fn staged_files(
 ///
 /// `state != 'unmodified'`, which is the same comparison `vcs status`
 /// uses to assign the state, so the two agree by construction. No
-/// `current_hash`: this form's new side is the staged/working hash on
-/// the row itself, which is the thing `--staged` gets wrong.
+/// `current_hash`, no owner and no session name: this form's new side is
+/// the staged/working hash on the row itself — the thing `--staged` got
+/// wrong until upstream fixed it — and it labels nothing by owner,
+/// because it is not a view of staged work.
 pub fn changed_files(
     store: &dyn Store,
     project_id: i64,
@@ -898,6 +958,8 @@ pub fn changed_files(
                 content_hash: r.get_opt_string(2)?,
                 file_path: r.get_string(3)?,
                 current_hash: None,
+                staged_by_session_id: None,
+                session_name: None,
             })
         })
         .collect()
@@ -1022,6 +1084,163 @@ pub fn branches(store: &dyn Store, project_id: i64) -> Result<Vec<BranchEntry>> 
         .collect()
 }
 
+/// What the cached `vcs_working_state` rows for one project say about
+/// when they were taken.
+///
+/// Both fields come from one query, as upstream's do:
+/// `MAX(last_modified) AS scanned_at, COUNT(*) AS count`. Separate
+/// queries would be two instants, and the pair is read as one fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastScan {
+    /// `COUNT(*)`. Zero means the cache has never been filled, which is
+    /// a different thing from "the tree is clean" and is the reason
+    /// this field exists rather than being inferred from the timestamp.
+    pub count: i64,
+    /// `MAX(last_modified)`, which is when the newest cached row was
+    /// written. `None` for an empty table; `Some("")` is possible and
+    /// is treated as absent — see [`working_state_staleness`].
+    pub scanned_at: Option<String>,
+}
+
+/// [`LastScan`] for one project.
+pub fn last_scan(store: &dyn Store, project_id: i64) -> Result<LastScan> {
+    let row = store
+        .query_opt(
+            "SELECT MAX(last_modified) AS scanned_at, COUNT(*) AS count
+               FROM vcs_working_state
+              WHERE project_id = ?1",
+            &[Value::from(project_id)],
+        )
+        .context("dating a project's cached working state")?;
+    // An aggregate with no `GROUP BY` always returns one row, so the
+    // `None` arm is unreachable through either backend — reproduced
+    // anyway because Python's `if not newest_row` arm is, and it
+    // chooses the same answer this does.
+    match row {
+        Some(r) => Ok(LastScan {
+            scanned_at: r.get_opt_string(0)?,
+            count: r.get_i64(1)?,
+        }),
+        None => Ok(LastScan {
+            scanned_at: None,
+            count: 0,
+        }),
+    }
+}
+
+/// Why `vcs status`'s cached working state needs rescanning, or `None`
+/// if it does not.
+///
+/// `cli/commands/vcs.py`'s `_working_state_staleness`. The string is a
+/// reason and it is **output**: the command prints
+/// `Detecting changes ({reason})...` before rescanning, so the six
+/// values are part of the command's bytes and not diagnostics.
+///
+/// # The bug this reproduces the fix for
+///
+/// Upstream's test used to be `COUNT(*) == 0` — rescan only when there
+/// are no rows at all — which is a cache keyed on its own emptiness and
+/// therefore has no invalidation. The first scan fills it and every
+/// later `vcs status` reports that scan forever. Observed on
+/// `templedb-rust` itself: 45 rows all saying `unmodified`, against an
+/// edit workspace with fourteen edited files, and the header named the
+/// right checkout before answering about a different reading of it.
+///
+/// # Pure, and the three things that makes testable
+///
+/// Every input that is not a `vcs_working_state` row is a parameter,
+/// which is [`crate::checkouts::resolve`]'s rule in this crate and buys
+/// three things here. The branch table is seven outcomes over four
+/// inputs and is checked without a filesystem. The tree is a closure,
+/// so the `None`-is-not-fresh rule is tested without building an empty
+/// directory. And `workspace` is already resolved, which keeps the
+/// *purpose* visible at the call site: it must be
+/// [`crate::Purpose::Scan`] and not the `Edit` the command's header
+/// prints, and those genuinely differ — that mismatch is how fourteen
+/// edited files read as "No changes" even after the invalidation was
+/// fixed, because the invalidation was asking about the right tree and
+/// the right tree was not the one being edited.
+///
+/// * `workspace` — the directory [`crate::Purpose::Scan`] resolves to.
+///   `None` is Python's `ValueError` out of `get_checkout_path`, which
+///   it catches and reports as a resolution failure rather than as a
+///   staleness verdict. [`crate::checkout_root`] already returns
+///   `None` for exactly that raise.
+/// * `exists` — `Path.exists()`, which **follows symlinks** and is not
+///   `is_dir`: a checkout path naming a regular file passes this
+///   upstream and would fail an `is_dir` test. Reproduced as given
+///   rather than tightened, because the next line hands the path to a
+///   walk that will fail on its own terms.
+/// * `newest_mtime` — [`crate::newest_mtime`] over that directory, as a
+///   closure for the reason above.
+///
+/// # `>=`, and the second of the two time zones
+///
+/// The comparison is `>=` and not `>`. `last_modified` has second
+/// granularity, so an edit landing inside the same second as the scan
+/// is invisible to a strict test; the conservative choice costs one
+/// extra scan when an edit and a scan share a second, which is the
+/// trade the whole function exists to make.
+///
+/// `last_modified` is written by SQLite's `datetime('now')`, which is
+/// **UTC**, while `vcs_commits.created_at` in the same database is
+/// local. Parsed as UTC explicitly — reading it as local would place
+/// the cache six hours in the future on this machine and report every
+/// tree as fresh, which is the original bug with a new cause.
+/// [`crate::strptime_utc_seconds`] is that parse, and it is CPython's
+/// `strptime` rather than SQLite's parser; the two accept different
+/// strings and the difference decides between two of these six reasons.
+///
+/// # The hole upstream names and this does not close
+///
+/// A switch to a *different* tree whose files are all older than the
+/// last scan is not detected, because nothing records which tree a
+/// cached scan came from. In practice a freshly provisioned workspace
+/// is newer than any earlier scan, since materialising writes the
+/// files; the hole is a workspace provisioned long ago, never touched,
+/// and resolved to for the first time now. Closing it needs a column
+/// naming the scanned tree, which is a migration — so this port carries
+/// the hole, as it carries the rest of the function.
+pub fn working_state_staleness(
+    scan: &LastScan,
+    workspace: Option<&std::path::Path>,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+    newest_mtime: &dyn Fn(&std::path::Path) -> Option<f64>,
+) -> Option<&'static str> {
+    if scan.count == 0 {
+        return Some("first time");
+    }
+    // Python's `if not scanned_at`, which is falsiness: NULL and the
+    // empty string both take this arm. "Rows with no timestamp predate
+    // the column's default. They cannot vouch for themselves, so they
+    // are not allowed to." The opposite call from
+    // `find_retired_edit_checkouts`'s `ended_at IS NOT NULL`, where a
+    // blank *passes* — two columns, two rules, and the rule is whichever
+    // one the expression actually writes.
+    let scanned_at = match scan.scanned_at.as_deref() {
+        Some(s) if !s.is_empty() => s,
+        _ => return Some("cached scan has no timestamp"),
+    };
+    let Some(workspace) = workspace else {
+        return Some("checkout could not be resolved");
+    };
+    if !exists(workspace) {
+        return Some("checkout is missing");
+    }
+    let Some(scanned_epoch) = crate::strptime_utc_seconds(scanned_at) else {
+        return Some("cached scan timestamp is unreadable");
+    };
+    // "Nothing to compare. An empty tree against non-empty cached rows
+    // is itself a change — every tracked file is a deletion — so this
+    // is stale, not fresh."
+    let Some(newest) = newest_mtime(workspace) else {
+        return Some("tree has no scannable files");
+    };
+    if newest >= scanned_epoch {
+        return Some("tree changed since last scan");
+    }
+    None
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1601,7 +1820,7 @@ mod tests {
     #[test]
     fn staged_files_takes_only_owned_rows_in_path_order() {
         let c = testdb::fixture();
-        let f = staged_files(&c, 1, 1).unwrap();
+        let f = staged_files(&c, 1, 1, None).unwrap();
         assert_eq!(paths(&f), vec!["src/hot.rs", "src/live.rs", "src/main.rs"]);
         assert_eq!(states(&f), vec!["added", "deleted", "modified"]);
     }
@@ -1631,7 +1850,7 @@ mod tests {
     #[test]
     fn a_null_staging_owner_is_not_staged() {
         let c = testdb::fixture();
-        let staged = staged_files(&c, 1, 1).unwrap();
+        let staged = staged_files(&c, 1, 1, None).unwrap();
         assert!(!staged.iter().any(|f| f.file_path == "README.md"));
         assert_eq!(staged.len(), 3);
     }
@@ -1647,7 +1866,7 @@ mod tests {
             .unwrap()
             .iter()
             .all(|f| f.current_hash.is_none()));
-        let staged = staged_files(&c, 1, 1).unwrap();
+        let staged = staged_files(&c, 1, 1, None).unwrap();
         let main = staged
             .iter()
             .find(|f| f.file_path == "src/main.rs")
@@ -1668,14 +1887,65 @@ mod tests {
         assert!(del.content_hash.is_none());
     }
 
+    /// `--session <id>` narrows to one owner, and `None` does not.
+    ///
+    /// All three of the fixture's staged rows are session 7's, so the
+    /// scoped form matching the unscoped one is the right answer here
+    /// rather than a tautology — session 10 is live and owns nothing,
+    /// which is the branch that prints `No staged changes for session`.
+    #[test]
+    fn the_session_scope_narrows_to_one_owner() {
+        let c = testdb::fixture();
+        assert_eq!(staged_files(&c, 1, 1, Some(7)).unwrap().len(), 3);
+        assert!(staged_files(&c, 1, 1, Some(10)).unwrap().is_empty());
+        assert_eq!(staged_files(&c, 1, 1, None).unwrap().len(), 3);
+        // An id with no session row at all: the scope is on
+        // `vcs_working_state`, not on the join, so this selects
+        // nothing rather than erroring.
+        assert!(staged_files(&c, 1, 1, Some(999)).unwrap().is_empty());
+    }
+
+    /// The scope composes with the branch rather than replacing it.
+    ///
+    /// Both predicates are in the same `WHERE`, so a live owner on the
+    /// wrong branch selects nothing. Worth its own test because the
+    /// clause is appended to the SQL by hand and an `OR` would pass
+    /// every assertion above.
+    #[test]
+    fn the_session_scope_does_not_widen_the_branch() {
+        let c = testdb::fixture();
+        assert!(staged_files(&c, 1, 2, Some(7)).unwrap().is_empty());
+        assert!(staged_files(&c, 2, 1, Some(7)).unwrap().is_empty());
+    }
+
+    /// The owner id and the session name, which `Staged by:` prints.
+    ///
+    /// Session 7's `name` is NULL in the fixture, which is the shape
+    /// `vcs session start` with no `--name` leaves — so this pins the
+    /// *fallback* path and the id that path needs. A named owner is
+    /// pinned against CPython instead, on a generated database, in
+    /// `crates/templedb-cli/tests/staged_parity.rs`.
+    #[test]
+    fn the_staged_rows_carry_their_owner_and_its_name() {
+        let c = testdb::fixture();
+        let f = staged_files(&c, 1, 1, None).unwrap();
+        assert!(f.iter().all(|x| x.staged_by_session_id == Some(7)));
+        assert!(f.iter().all(|x| x.session_name.is_none()));
+        // And the bare form carries neither, which is what keeps its
+        // renderer from printing an owner line it has no owner for.
+        let bare = changed_files(&c, 1, 1).unwrap();
+        assert!(bare.iter().all(|x| x.staged_by_session_id.is_none()));
+        assert!(bare.iter().all(|x| x.session_name.is_none()));
+    }
+
     /// Scoped to the project *and* the branch. A branch nothing is
     /// staged on returns nothing rather than the project's rows.
     #[test]
     fn both_queries_are_scoped_to_the_branch() {
         let c = testdb::fixture();
-        assert!(staged_files(&c, 1, 2).unwrap().is_empty());
+        assert!(staged_files(&c, 1, 2, None).unwrap().is_empty());
         assert!(changed_files(&c, 1, 2).unwrap().is_empty());
-        assert!(staged_files(&c, 2, 1).unwrap().is_empty());
+        assert!(staged_files(&c, 2, 1, None).unwrap().is_empty());
     }
 
     /// The committed side resolves through `vcs_file_states` and
@@ -1721,5 +1991,163 @@ mod tests {
         // A project with neither an active nor a default branch is the
         // `No active branch found` exit, measured live on cathedraldb.
         assert_eq!(active_branch(&c, 3).unwrap(), None);
+    }
+
+    /// The aggregate reads the newest row and counts them, and an
+    /// empty table is a count of zero rather than no row.
+    ///
+    /// The second half is the one worth a test: `MAX` over no rows is
+    /// NULL and `COUNT(*)` is 0, so the query answers with a row whose
+    /// timestamp is absent — which is a *different* reason from a row
+    /// whose timestamp is blank, and the two are two lines apart in
+    /// [`working_state_staleness`].
+    #[test]
+    fn the_last_scan_is_the_newest_cached_row() {
+        let c = testdb::fixture();
+        assert_eq!(
+            last_scan(&c, 1).unwrap(),
+            LastScan {
+                count: 5,
+                scanned_at: Some("2026-10-06 00:00:00".to_string()),
+            }
+        );
+        assert_eq!(
+            last_scan(&c, 2).unwrap(),
+            LastScan {
+                count: 0,
+                scanned_at: None,
+            }
+        );
+    }
+
+    /// Every one of the probe's seven outcomes, in the order the
+    /// function tests them.
+    ///
+    /// One test rather than seven, because the thing being checked is
+    /// the *order*: each arm is reached by making the one before it
+    /// pass, so an implementation that tested them in a different
+    /// sequence would return a reason that is true about something
+    /// other than what it names. The six reason strings are output —
+    /// `vcs status` prints `Detecting changes ({reason})...` — so they
+    /// are compared as bytes.
+    #[test]
+    fn the_probe_reports_each_reason_in_the_order_it_tests_them() {
+        let dir = std::path::Path::new("/tmp/nowhere-this-test-cares-about");
+        let there = |_: &std::path::Path| true;
+        let gone = |_: &std::path::Path| false;
+        let at = |t: f64| move |_: &std::path::Path| Some(t);
+        let no_files = |_: &std::path::Path| None;
+        let scanned = LastScan {
+            count: 5,
+            scanned_at: Some("2026-10-06 00:00:00".to_string()),
+        };
+        // `2026-10-06 00:00:00` UTC.
+        let epoch = crate::strptime_utc_seconds("2026-10-06 00:00:00").unwrap();
+
+        // 1. No rows at all.
+        assert_eq!(
+            working_state_staleness(
+                &LastScan {
+                    count: 0,
+                    scanned_at: None
+                },
+                Some(dir),
+                &there,
+                &at(0.0)
+            ),
+            Some("first time")
+        );
+        // 2. Rows, but no timestamp to vouch for them — and the blank
+        //    string takes the same arm as the NULL, which is Python's
+        //    falsiness and the opposite call from `ended_at`'s
+        //    `IS NOT NULL` one module over.
+        for absent in [None, Some(String::new())] {
+            assert_eq!(
+                working_state_staleness(
+                    &LastScan {
+                        count: 5,
+                        scanned_at: absent.clone()
+                    },
+                    Some(dir),
+                    &there,
+                    &at(0.0)
+                ),
+                Some("cached scan has no timestamp")
+            );
+        }
+        // 3. Resolution raised.
+        assert_eq!(
+            working_state_staleness(&scanned, None, &there, &at(0.0)),
+            Some("checkout could not be resolved")
+        );
+        // 4. Resolved to a directory that is not there.
+        assert_eq!(
+            working_state_staleness(&scanned, Some(dir), &gone, &at(0.0)),
+            Some("checkout is missing")
+        );
+        // 5. A timestamp `strptime` will not read. `T` rather than a
+        //    space, which is a value SQLite's own parser accepts — so
+        //    this arm is reachable only because the two parsers differ.
+        assert_eq!(
+            working_state_staleness(
+                &LastScan {
+                    count: 5,
+                    scanned_at: Some("2026-10-06T00:00:00".to_string())
+                },
+                Some(dir),
+                &there,
+                &at(0.0)
+            ),
+            Some("cached scan timestamp is unreadable")
+        );
+        // 6. A tree with no members, which is not freshness: against
+        //    non-empty cached rows every tracked file is a deletion.
+        assert_eq!(
+            working_state_staleness(&scanned, Some(dir), &there, &no_files),
+            Some("tree has no scannable files")
+        );
+        // 7. Something newer than the scan.
+        assert_eq!(
+            working_state_staleness(&scanned, Some(dir), &there, &at(epoch + 1.0)),
+            Some("tree changed since last scan")
+        );
+        // And the only way to be fresh.
+        assert_eq!(
+            working_state_staleness(&scanned, Some(dir), &there, &at(epoch - 1.0)),
+            None
+        );
+    }
+
+    /// The comparison is `>=`, so an edit inside the scan's own second
+    /// counts as a change.
+    ///
+    /// Its own test because the boundary is the function's one
+    /// deliberate inefficiency: `last_modified` has second granularity,
+    /// so a strict `>` makes an edit landing in the same second
+    /// invisible, and the cost of being conservative is one extra scan.
+    /// A port that wrote `>` would pass every other assertion here.
+    #[test]
+    fn an_edit_in_the_scans_own_second_is_a_change() {
+        let dir = std::path::Path::new("/tmp/nowhere-this-test-cares-about");
+        let there = |_: &std::path::Path| true;
+        let scanned = LastScan {
+            count: 5,
+            scanned_at: Some("2026-10-06 00:00:00".to_string()),
+        };
+        let epoch = crate::strptime_utc_seconds("2026-10-06 00:00:00").unwrap();
+
+        assert_eq!(
+            working_state_staleness(&scanned, Some(dir), &there, &|_| Some(epoch)),
+            Some("tree changed since last scan"),
+            "exactly equal must be stale"
+        );
+        // The smallest representable step below it is fresh, which is
+        // what says the boundary is at the second and not near it.
+        assert_eq!(
+            working_state_staleness(&scanned, Some(dir), &there, &|_| Some(
+                epoch - f64::EPSILON * epoch
+            )),
+            None
+        );
     }
 }

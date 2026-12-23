@@ -253,8 +253,9 @@ mod tests {
     /// than relying on this crate to never call `execute`.
     #[test]
     fn a_read_only_handle_refuses_writes() {
-        let dir = std::env::temp_dir().join(format!("templedb-ro-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::claim(
+            std::env::temp_dir().join(format!("templedb-ro-{}", std::process::id())),
+        );
         let path = dir.join("t.sqlite");
         {
             let seed = Connection::open(&path).unwrap();

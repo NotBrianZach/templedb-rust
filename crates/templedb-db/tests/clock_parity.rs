@@ -311,3 +311,192 @@ for line in sys.stdin.read().split("\n"):
         }
     }
 }
+
+/// The other parser: CPython's `strptime`, which is what reads
+/// `vcs_working_state.last_modified` back.
+///
+/// A third oracle in this file rather than a fourth file, because the
+/// subject is the same column and the same question — what instant is
+/// this text — asked by the other of the two programs that touch it.
+/// SQLite's `datetime('now')` writes it and CPython's `strptime` reads
+/// it, and [`julianday_agrees_on_every_format_sqlite_accepts`] above
+/// already pins the writer's side; this pins the reader's.
+///
+/// Formats rather than values again, and the set is chosen so that
+/// three groups are present: strings both parsers accept, strings
+/// `strptime` accepts and `julianday` does not (`%d`'s space-padded
+/// form, the one-digit directives), and strings `julianday` accepts and
+/// `strptime` does not (`T`, `Z`, fractional seconds). The third group
+/// is the reason the port carries two parsers.
+///
+/// # The one case this port is known to answer differently
+///
+/// `٢٠٢٦-01-02 03:04:05` — Arabic-Indic digits — parses upstream,
+/// because Python's `\d` on a `str` pattern is Unicode `Nd` and `int()`
+/// reads the same set. It returns `None` here, for the reason
+/// [`templedb_db::strptime_utc_seconds`] records: there is no `std`
+/// predicate for `Nd` and the column cannot hold one. The divergence is
+/// **asserted** rather than skipped, so if CPython ever stopped
+/// accepting it this test fails and the note comes down with it.
+#[test]
+#[ignore = "needs python3 as the reference oracle"]
+fn strptime_agrees_on_every_format_cpython_accepts() {
+    /// The one input the two sides are expected to disagree about.
+    const UNICODE_DIGITS: &str = "\u{0662}\u{0660}\u{0662}\u{0666}-01-02 03:04:05";
+
+    let formats: Vec<String> = [
+        // The only form `datetime('now')` writes, at three instants.
+        "1970-01-01 00:00:00",
+        "2026-11-24 06:30:00",
+        "2038-01-19 03:14:08",
+        "1969-12-31 23:59:59",
+        // The loose directives.
+        "2026-1-2 3:4:5",
+        "2026-01- 2 03:04:05",
+        "2026-1- 2 3:4:5",
+        "2026-01-02\t03:04:05",
+        "2026-01-02   03:04:05",
+        "2026-01-02\u{1f}03:04:05",
+        "2026-01-02\u{0c}03:04:05",
+        "2026-01-02\u{a0}03:04:05",
+        // Calendar edges, where `_strptime` accepts and the
+        // `datetime` constructor is what decides.
+        "2024-02-29 00:00:00",
+        "2026-02-29 00:00:00",
+        "1900-02-29 00:00:00",
+        "2000-02-29 00:00:00",
+        "2026-02-30 00:00:00",
+        "2026-04-31 00:00:00",
+        "2026-01-31 00:00:00",
+        // The field bounds, each one from both sides.
+        "2026-01-02 23:59:59",
+        "2026-01-02 24:00:00",
+        "2026-01-02 03:04:59",
+        "2026-01-02 03:04:60",
+        "2026-01-02 03:04:61",
+        "2026-01-02 03:04:62",
+        "2026-01-02 03:60:00",
+        "2026-13-01 00:00:00",
+        "2026-00-01 00:00:00",
+        "2026-01-00 00:00:00",
+        "2026-01-32 00:00:00",
+        // Shapes.
+        "",
+        "not a date",
+        "202-01-02 03:04:05",
+        "20267-01-02 03:04:05",
+        " 2026-01-02 03:04:05",
+        "2026-01-02 03:04:05 ",
+        "2026-01-02 03:04",
+        "2026-01-0203:04:05",
+        "2026/01/02 03:04:05",
+        "0001-01-01 00:00:00",
+        "9999-12-31 23:59:59",
+        // Accepted by `julianday`, refused by `strptime`.
+        "2026-01-02T03:04:05",
+        "2026-01-02 03:04:05Z",
+        "2026-01-02 03:04:05.500",
+        "2026-01-02 03:04:05+02:00",
+        UNICODE_DIGITS,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    // Tab-separated transport would collide with the tab case, and a
+    // newline-separated one with nothing here — but hex costs one line
+    // and removes the question, which is the call `PY_RECORDS` makes in
+    // `tree_parity.rs` for the same reason.
+    let input = formats
+        .iter()
+        .map(|s| {
+            s.as_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut child = Command::new("python3")
+        .arg("-c")
+        .arg(
+            r#"
+import sys
+from datetime import datetime, timezone
+for line in sys.stdin.read().split("\n"):
+    s = bytes.fromhex(line).decode("utf-8")
+    try:
+        d = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+        print(repr(d.replace(tzinfo=timezone.utc).timestamp()))
+    except ValueError:
+        print("RAISE")
+"#,
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("python3 must be on PATH for this test");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "the oracle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = expected.lines().collect();
+    assert_eq!(lines.len(), formats.len(), "one answer per format");
+
+    let (mut accepted, mut rejected, mut known) = (0usize, 0usize, 0usize);
+    for (format, want) in formats.iter().zip(lines) {
+        let mine = templedb_db::strptime_utc_seconds(format);
+        if format == UNICODE_DIGITS {
+            assert_ne!(
+                want, "RAISE",
+                "CPython now rejects Unicode digits, so the documented divergence is gone \
+                 and the note in clock.rs should come down with this assertion"
+            );
+            assert_eq!(
+                mine, None,
+                "the Unicode-digit divergence is documented as `None` here"
+            );
+            known += 1;
+            continue;
+        }
+        match (mine, want) {
+            (None, "RAISE") => rejected += 1,
+            (Some(got), "RAISE") => {
+                panic!("{format:?}: CPython raised and the port returned {got}")
+            }
+            (None, w) => panic!("{format:?}: CPython returned {w} and the port returned None"),
+            (Some(got), w) => {
+                let want: f64 = w.parse().unwrap_or_else(|_| {
+                    panic!("{format:?}: CPython said {w:?}, which is not a float")
+                });
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "{format:?}: {got:.17} vs {want:.17}"
+                );
+                accepted += 1;
+            }
+        }
+    }
+
+    eprintln!(
+        "strptime: {accepted} formats parse identically, {rejected} are refused by both, \
+         {known} documented divergence"
+    );
+    // A list that accidentally became all-rejections would pass every
+    // assertion above and check nothing about the arithmetic.
+    assert!(
+        accepted > 15 && rejected > 15,
+        "the format list has drifted to {accepted} accepted and {rejected} rejected"
+    );
+}

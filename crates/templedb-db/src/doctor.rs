@@ -8,11 +8,13 @@
 //! That reasoning expired when the write path landed, so the entry was
 //! re-measured on 2026-10-29 and the real obstacle is a different one.
 //!
-//! **`doctor entities` is 44 checks**, not a command. Classified by what
-//! each one reads. Re-derived from the 44 method bodies on 2026-11-05,
-//! because the previous version of this table was classified by name
-//! and two of its entries were wrong in the direction that matters —
-//! see *What the re-derivation moved* below:
+//! **`doctor entities` was 44 checks on 2026-11-05 and is 55 today**,
+//! and the tense is the only thing this step changes about the table
+//! below. Classified by what each one reads. Re-derived from the 44
+//! method bodies on 2026-11-05, because the previous version of this
+//! table was classified by name and two of its entries were wrong in
+//! the direction that matters — see *What the re-derivation moved*
+//! below:
 //!
 //! | | checks |
 //! |---|---|
@@ -21,6 +23,37 @@
 //! | **C** — read SQLite *engine* internals: `pragma_foreign_key_check`, `pragma_function_list`, `sqlite_master`, the `-wal` sidecar | 8 |
 //! | **D** — read a filesystem | 8 |
 //! | **E** — read the Python implementation's own argparse tree | 1 |
+//!
+//! **The difference is unclassified, and saying so is this step's
+//! whole contribution to the paragraph above.** Measured 2026-12-15,
+//! off [`CHECK_NAMES`] rather than off a recount of the method bodies:
+//! the roster is 55 and the table sums to 44. The eleven are not
+//! re-bucketed here because this step's subject is `summary`'s pane,
+//! and re-deriving eleven method bodies is the kind of adjacent work
+//! the README's scope rule forbids. The number itself is now checked —
+//! [`CHECK_NAMES`] is diffed against CPython's own list by
+//! `tests/roster_parity.rs` — so the 44 can be read as what it is, a
+//! measurement with a date on it, rather than as a claim about today.
+//!
+//! **And the growth is not only growth, which is why the table cannot
+//! be patched by addition.** Of the six distinct revisions of
+//! `cli/commands/entity.py` installed on 2026-12-15 — counted in
+//! revisions rather than in closures, because a rebuild landed an eighth
+//! closure of the same revision within hours of the first reading — the
+//! newest carries a 55-name roster and the next carries **51**, and the
+//! two differ in six names rather than four:
+//! `authority_claims_are_stable`, `branch_heads_are_published`,
+//! `session_bases_are_not_self_owned`,
+//! `commit_project_matches_branch_project` and
+//! `test_claims_rest_on_verified_runs` arrived, and
+//! `symbol_refs_are_authority_disjoint` **left**. Whether that name was
+//! among the 44 is not checkable from here — no closure from
+//! 2026-11-05 is still installed to count — so the claim is the weaker
+//! and sufficient one: the roster loses names as well as gaining them,
+//! so the table cannot be brought current by addition, and a reader who
+//! read it as a subset of today's roster could be wrong by name and not
+//! only by count. The departed name is the subject of this step — see
+//! [`CHECK_NAMES`] and `summary_view.rs`.
 //!
 //! Of the 8 in D, only **4 read a checkout tree** —
 //! `checkout_matches_db`, `checkout_files_are_mode_locked`,
@@ -100,10 +133,152 @@
 //! new verification machinery. It is byte-diffable, which is the
 //! property `doctor entities` could never have.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result};
 
 use crate::store::Store;
 use crate::value::Value;
+
+/// The names `doctor entities` defines, in upstream's own source order.
+///
+/// # Why a roster lives in a port that does not run the checks
+///
+/// `summary`'s doctor pane needs to know which invariants *exist*, and
+/// that is a different question from which have ever been recorded.
+/// Deriving the first from the second is the bug upstream fixed on
+/// 2026-12-14, and its own comment records what it cost: a check that
+/// had been renamed went on being counted as a passing invariant for 67
+/// days, and because the pane dates itself by its **oldest** per-check
+/// result, the ghost also pinned a permanent `stalest 67d ago` — a
+/// staleness warning that never clears, which reads as no warning.
+///
+/// So the roster has to come from code on both sides. Python's comes
+/// from its own: `set(EntityCommands().CHECK_NAMES)`, which is
+/// `[name for name, _fn in self._checks()]` — the list that drives the
+/// run, so upstream's roster and upstream's behaviour cannot disagree.
+/// This port runs none of the checks (see the table above), so it has
+/// no equivalent list to derive one from and this constant is a
+/// **restatement** of upstream's. That is the first divergence in this
+/// step and it is a divergence of mechanism rather than of answer: the
+/// two lists agree today, and nothing structural keeps them agreeing.
+///
+/// # The second divergence: this port cannot degrade
+///
+/// Upstream's lookup is wrapped in `try: … except Exception:`, and the
+/// fallback is `live = {c['check_name'] for c in recorded}` — the
+/// recorded names, which is the pane this port printed *before* this
+/// step and the bug the step closes. Its comment: "Never let the roster
+/// lookup break the pane; fall back to the old behaviour, which is wrong
+/// in one way rather than absent entirely."
+///
+/// So upstream has two panes and this port has one. A `const` in a
+/// compiled binary has no import to fail and nothing to fall back to, so
+/// on the day upstream's `entity.py` does not import — it is the largest
+/// module in the package, and a bare `except Exception` catches a syntax
+/// error in a half-written check as readily as a missing dependency —
+/// this port prints the correct pane and the reference prints the old
+/// one. Recorded rather than reproduced: a fallback here would be a
+/// branch whose trigger condition cannot occur, which is unreachable
+/// code asserting nothing. See the README's *The second divergence: the
+/// port cannot degrade* for the reachability argument in full.
+///
+/// # What keeps it honest
+///
+/// `tests/roster_parity.rs` asks the reference for its own list — it
+/// `exec`s the launcher's interpreter, imports `EntityCommands` and
+/// diffs `CHECK_NAMES` against this constant. It does **not** restate
+/// the list, and it does not state its length, for the reason the
+/// README's *A hand-written key list blinds BOTH sides* entry gives:
+/// a guard fed from the same hand-written source as the thing it
+/// guards agrees with it by construction.
+///
+/// A red `roster-oracle` therefore means **upstream moved**, not that
+/// this port regressed. The remedy is to copy the new list, and the
+/// test's failure message says so.
+///
+/// # No count, deliberately
+///
+/// Spelled `&[&str]` rather than `[&str; 55]`. An array length is a
+/// numeral in the source, and this README's own rule is that a
+/// gate-checked number must be the one the gate reads: the length that
+/// matters is CPython's, which the oracle reads at run time, and a
+/// second copy of it here would be a number nothing checks.
+pub const CHECK_NAMES: &[&str] = &[
+    "edit_intent_applied_to_valid_commit",
+    "every_edit_intent_has_entity",
+    "every_commit_has_entity",
+    "relations_reference_valid_entities",
+    "report_impls_reference_valid_reports",
+    "report_impls_reference_valid_commits",
+    "every_tool_call_has_entity",
+    "every_generation_with_commit_has_relation",
+    "every_deployment_has_entity",
+    "fleet_machines_reconciled_within_7_days",
+    "entity_counts_match_source_tables",
+    "every_entity_has_sync_scope",
+    "machine_local_kinds_never_fleet_scope",
+    "no_import_cycles",
+    "hygiene_no_untracked_dead_growth",
+    "no_expired_active_sessions",
+    "deploy_stages_have_no_stale_runs",
+    "working_state_references_valid_files",
+    "foreign_keys_hold",
+    "checkout_matches_db",
+    "checkout_roles_are_unambiguous",
+    "nix_path_references_are_tracked",
+    "exec_targets_are_executable",
+    "wal_within_size_budget",
+    "offsite_backup_is_recent",
+    "local_backups_within_budget",
+    "crsqlite_extension_loads",
+    "no_new_unmaintained_columns",
+    "deployed_build_matches_db",
+    "profile_matches_system_closure",
+    "long_lived_processes_match_installed_build",
+    "checkout_files_are_mode_locked",
+    "ingested_authorities_not_emptied",
+    "commit_hash_is_canonical",
+    "cli_help_is_populated",
+    "help_groups_cover_all_commands",
+    "generated_file_matches_generator",
+    "blob_refcount_is_accurate",
+    "blob_orphans_within_budget",
+    "views_are_runnable",
+    "no_long_uncommitted_content",
+    "baseline_rows_still_describe_reality",
+    "file_states_have_recoverable_content",
+    "active_files_have_current_content",
+    "authority_claims_are_stable",
+    "machines_with_generations_are_registered",
+    "generation_log_covers_profile_links",
+    "no_undefined_names",
+    // ── transition invariants ──────────────────────────────────────
+    "health_verdict_describes_current_address",
+    "read_handoffs_are_acked",
+    "active_sessions_have_live_processes",
+    // ── revision-scope invariants ──────────────────────────────────
+    "branch_heads_are_published",
+    "session_bases_are_not_self_owned",
+    "commit_project_matches_branch_project",
+    "test_claims_rest_on_verified_runs",
+];
+
+/// Python's `live`, which is `set(EntityCommands().CHECK_NAMES)`.
+///
+/// A set rather than the slice, and that is load-bearing in one place
+/// rather than tidy everywhere: the pane prints `len(live)`, so a
+/// duplicate in [`CHECK_NAMES`] would inflate the count on this side
+/// and not on Python's. Collecting through a set reproduces the `set()`
+/// upstream writes, so the two counts agree even if the list ever
+/// repeats a name.
+///
+/// `BTreeSet` and not `HashSet` because one caller needs the iteration
+/// order: `summary`'s *never run* line is `sorted(live - recorded)`,
+/// and a `BTreeSet` difference is already in that order.
+pub fn live_check_names() -> BTreeSet<&'static str> {
+    CHECK_NAMES.iter().copied().collect()
+}
 
 /// One row of invariant-check history.
 #[derive(Debug, Clone, PartialEq, Eq)]

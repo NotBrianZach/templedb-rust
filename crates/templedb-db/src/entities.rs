@@ -264,6 +264,25 @@ pub struct EntityMatch {
 /// collation, and Postgres uses the database's. The Postgres schema
 /// declares `kind` and `external_ref` as `COLLATE "C"` so the two agree
 /// — see `schema/postgres/001_read_subset.sql`.
+///
+/// Those two are divergences from **Python**, which runs on SQLite and
+/// which this function's SQLite arm reproduces. There are two more that
+/// are divergences between this port's two **backends** rather than from
+/// Python, and neither is the collation — one is the escape and one is
+/// SQLite's own `LIKE`:
+///
+/// 3. **A term holding a U+0000 makes upstream's pattern `%`.** SQLite's
+///    `LIKE` truncates its pattern at the first NUL, so the SQLite arm
+///    answers *every* row and the Postgres arm answers the rows that
+///    hold a NUL. An upstream defect, reachable from a library caller
+///    only, and not reproduced.
+/// 4. **A plain ASCII term can match the stored escape.** `0b` is a
+///    substring of the stored form of `a\0b` and of nothing in the
+///    SQLite text, so the Postgres arm returns a row upstream correctly
+///    omits. Nothing exotic is in that input.
+///
+/// See the body, and the README's step 82 for the case matrix both were
+/// measured over.
 pub fn search_entities(
     store: &dyn Store,
     query: &str,
@@ -279,12 +298,75 @@ pub fn search_entities(
     // comparable; fixing it belongs with a decision about which
     // collation the column should have.
     //
-    // Postgres's `lower()` is *not* ASCII-only — it is locale-aware —
-    // so this is one of the places where a non-ASCII query could
-    // disagree across backends. It is recorded in the README's known
-    // gaps rather than papered over here, because the fix is a
-    // collation decision and not a query change.
-    let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
+    // **This comment used to say Postgres's `lower()` is "not
+    // ASCII-only — it is locale-aware", call that a place where a
+    // non-ASCII query could disagree across backends, and say the
+    // difference was "recorded in the README's known gaps". All three
+    // clauses were false, the third of them checkably so: no such
+    // entry has ever existed, in that section or any other.** Measured
+    // 2026-12-22 against the scratch database, PostgreSQL 18.6 and
+    // SQLite 3.53.3:
+    //
+    //   lower('ÄÖÜ-ÉÈ-ΣΣ' COLLATE "C")  ->  ÄÖÜ-ÉÈ-ΣΣ   (unchanged)
+    //   lower('ÄÖÜ-ÉÈ-ΣΣ')              ->  ÄÖÜ-ÉÈ-ΣΣ   (unchanged)
+    //   sqlite  lower('ÄÖÜ-ÉÈ-ΣΣ')      ->  ÄÖÜ-ÉÈ-ΣΣ   (unchanged)
+    //
+    // `lower()` takes its collation from its argument, and the schema
+    // declares `label` and `external_ref` as `COLLATE "C"` — the same
+    // declaration the doc comment above already cites for the
+    // `ORDER BY`. So the fold is ASCII-only on both engines and the two
+    // agree. The second line is why it would agree even without the
+    // column declaration: this cluster is `datcollate=C, datctype=C`.
+    // The claim sat three lines from the schema that refutes it and
+    // nothing compared the column; see the README's step 82.
+    //
+    // What does differ is the **escape**, and it is not about case at
+    // all. `mirror` escapes every text column, so the Postgres arm
+    // reads `label` and `external_ref` in their stored form, where a
+    // U+0000 is U+0001 `'0'` and a U+0001 is U+0001 `'1'`. The pattern
+    // is therefore escaped the way the stored text is, exactly as
+    // `search.rs`'s prefilter does and for the same reason. Measured
+    // over the four logical labels `a<NUL>b`, `a<SOH>b`, `a0b`, `a1b`:
+    //
+    //   term     sqlite (reference)  raw pattern      escaped pattern
+    //   U+0001   a<SOH>b             a<NUL>b a<SOH>b  a<SOH>b
+    //   U+0000   every row           wire error       a<NUL>b
+    //
+    // The `every row` is not a typo and is the thing to read twice:
+    // SQLite's `LIKE` truncates its own *pattern* at the first U+0000,
+    // so upstream's `%<NUL>%` is `%` and `entity search` on a
+    // NUL-bearing term returns every row up to the limit. That is an
+    // upstream defect, measured with its control in the README's step
+    // 82, and it is why only the first of these two rows is an
+    // agreement: on the second the two arms are **declared diverging**,
+    // with the Postgres arm answering the question that was asked.
+    //
+    // So this branch closes both of the term-side classes in the sense
+    // that matters here — the Postgres arm now answers each of them
+    // correctly — and it closes only the first of them in the sense of
+    // *agreeing with upstream*. It turns the U+0001 term from two rows
+    // into SQLite's one, and the U+0000 term from `invalid byte
+    // sequence for encoding "UTF8": 0x00` into an answer SQLite is the
+    // one that gets wrong. `argv` cannot carry a U+0000, so that second
+    // one is a library caller only — the same reach `search.rs`
+    // records.
+    //
+    // It does **not** close the stored-side class, and that one needs no
+    // control character in the term at all: a plain `0b` matches the
+    // stored form of `a<NUL>b`, which contains `0b`, where SQLite's
+    // `a<NUL>b` does not. Unlike `search.rs`'s prefilter there is no
+    // narrowing stage below this — the LIKE *is* the answer — so that is
+    // a ghost row and not a wider candidate set. It is a declared
+    // divergence rather than a gap; see the README's *`external_ref` and
+    // `label` a third time, in a command's output* for the measurement,
+    // for the live exposure of 0, and for why closing it is a `LIMIT`
+    // decision rather than a query change.
+    let lowered = query.to_lowercase();
+    let term = match store.dialect() {
+        Dialect::Sqlite => std::borrow::Cow::Borrowed(lowered.as_str()),
+        Dialect::Postgres => crate::pgtext::escape(&lowered),
+    };
+    let pattern = format!("%{}%", escape_like(&term));
     let (kind_clause, limit_idx) = match kind {
         Some(_) => (" AND kind = ?2", 3),
         None => ("", 2),
@@ -684,9 +766,23 @@ const FRONTIER_CHUNK: usize = 4096;
 ///
 /// Padding is a semantic no-op: the extra slots repeat an id already in
 /// the chunk, and `IN` tests set membership.
-const BUCKETS: [usize; 7] = [1, 4, 16, 64, 256, 1024, FRONTIER_CHUNK];
+pub const BUCKETS: [usize; 7] = [1, 4, 16, 64, 256, 1024, FRONTIER_CHUNK];
 
-fn bucket_for(n: usize) -> usize {
+/// Which bucket a frontier of `n` anchors is padded up to.
+///
+/// Public for one reason, which is the only reason it is not private:
+/// `backend_parity.rs` compares the two dialect arms of [`membership`]
+/// at a chosen bucket per case, and padding is a semantic no-op — so
+/// nothing about an *answer* can tell one bucket from another, and a
+/// change to [`BUCKETS`] would silently turn five cases into one case
+/// run five times. The target asserts this function against each case's
+/// declared bucket, which is the only thing that can hold that claim.
+///
+/// `unwrap_or` is not reachable from either call site: both chunk the
+/// ids at [`FRONTIER_CHUNK`] first, so `n` never exceeds the last
+/// bucket. See [`membership`] for what happens if a future caller does
+/// not, and for the assertion that stops it.
+pub fn bucket_for(n: usize) -> usize {
     BUCKETS
         .into_iter()
         .find(|&b| b >= n)
@@ -785,9 +881,71 @@ fn fetch_frontier(
 /// Both forms are set membership over the same ids and neither decides
 /// anything about which rows come back or in what order — the ordering
 /// moved to Rust (see [`collect_direction`]) — so this is the kind of
-/// dialect difference that is safe to fork. The cross-backend diff is
-/// what checks the claim.
+/// dialect difference that is safe to fork. `backend_parity.rs` is what
+/// checks the claim on inputs the live mirror has never held; the
+/// cross-backend sweep checks it on the ones it has.
+///
+/// # The second return value is arithmetic, and it is loud
+///
+/// `next_param` is the first free placeholder index, which
+/// [`collect_direction`] numbers `--via`'s relation kinds from. The two
+/// arms compute it differently — `2` always on Postgres, `width + 1` on
+/// SQLite — and the obvious worry is that an off-by-one there renders a
+/// *different predicate* rather than an error, since a padded id is a
+/// perfectly good value to find in an `IN` list.
+///
+/// **It does not, on either engine, and that was measured rather than
+/// argued** (2026-12-17, five sabotages, each reverted before the next):
+///
+/// * SQLite. rusqlite compares the parameter vector's length against the
+///   highest `?N` the statement names, so shifting the kinds either way
+///   changes that count by one and the query is rejected before it runs:
+///   `Wrong number of parameters passed to query. Got 3, needed 2`.
+/// * Postgres. The shifted index leaves a `$N` with nothing bound to it,
+///   and the statement fails at prepare time:
+///   `ERROR: could not determine data type of parameter $2`.
+///
+/// So the arithmetic cannot fail quietly. The failure that *is* quiet is
+/// the **width** — see the preconditions below, and `bucket_for` padding
+/// to less than `ids.len()`, which drops anchors with no error at all.
+/// `backend_parity.rs`'s `membership` cases hold both; see that file for
+/// which of them the live sweep already reaches.
+///
+/// # Preconditions, and why they are asserted rather than documented
+///
+/// `ids` must be non-empty and no longer than [`FRONTIER_CHUNK`]. Both
+/// call sites satisfy this by construction — each iterates
+/// `chunks(FRONTIER_CHUNK)`, which yields nothing for an empty slice
+/// and nothing longer than the chunk — so the assertion below is
+/// unreachable today and no live walk has ever approached it (the
+/// widest frontier in the whole sweep is 548 anchors, measured
+/// 2026-12-17).
+///
+/// It is an assertion and not a comment because **the two arms diverge
+/// silently outside that range, in opposite directions**, measured
+/// 2026-12-17:
+///
+/// * Empty. Postgres renders `col = ANY(?1::bigint[])` with an empty
+///   array, which matches nothing and raises nothing. SQLite panics on
+///   `ids.len() - 1`. One well-defined answer, one crash.
+/// * Longer than [`FRONTIER_CHUNK`]. At 4,097 ids the SQLite arm emits
+///   4,096 placeholders and 4,096 parameters and **drops the last id
+///   with no error at all**, because [`bucket_for`]'s `unwrap_or`
+///   returns a width below `n`. Postgres passes all 4,097. The two arms
+///   then read different sets of rows, which is this README's one
+///   unacceptable outcome.
+///
+/// Neither is a shipping bug — nothing can call it that way. Both were
+/// undocumented, and a silent wrong answer for a future caller is worse
+/// than a panic, so the range is now checked on both arms at once.
 fn membership(dialect: Dialect, col: &str, ids: &[i64]) -> (String, usize, Vec<Value>) {
+    assert!(
+        !ids.is_empty() && ids.len() <= FRONTIER_CHUNK,
+        "membership() was given {} ids; callers must chunk at {FRONTIER_CHUNK} and never \
+         pass an empty set. Outside that range the two dialect arms disagree silently — \
+         see this function's doc comment",
+        ids.len()
+    );
     match dialect {
         // One parameter whatever the width, so the SQL text never
         // changes and the prepared statement is reused on every level.
@@ -990,6 +1148,88 @@ fn fetch_entity_details(store: &dyn Store, ids: &[i64]) -> Result<HashMap<i64, P
         }
     }
     Ok(out)
+}
+
+/// How many `File` entities no longer have an active `project_files` row
+/// behind them.
+///
+/// `cli/commands/checkout.py`'s `_report_cascade_orphans`, which
+/// `admin checkout-gc` calls after its stale sweep to **name the graph
+/// rows its own CASCADE just stranded**. Deleting a `checkouts` row
+/// cascades to its snapshots, which can remove the last `project_files`
+/// row backing a `File` entity; ingest is add-and-refresh only and never
+/// deletes, so the entity survives and `entity_counts_match_source_tables`
+/// goes red. On 2026-10-04 retiring six dead workspaces orphaned 1,969
+/// `File` entities, including in projects the cleanup never touched,
+/// because a no-slug run sweeps every project.
+///
+/// # Why it is here and not in `checkouts.rs`
+///
+/// The predicate is `EntityCommands._ORPHAN_SOURCES['File']` —
+/// `entity prune-orphans`' definition of an orphan, which the checkout
+/// command borrows rather than owns. Upstream carries two copies of it,
+/// one per module; this is one function in the module that holds the
+/// `entities` SQL, because the module rule in `lib.rs` is one module per
+/// *table's* queries and because two copies of a predicate drift. The
+/// second caller, `entity prune-orphans`, is not ported — so this is the
+/// rare case where sharing is set up before there is anything to share
+/// with, and that is said out loud rather than discovered by the next
+/// person to port the other command.
+///
+/// # It reports and never prunes, which inverts the usual convention
+///
+/// Upstream is emphatic that this is a count and not a deletion, and the
+/// reasoning is worth keeping because it is an argument about defaults:
+/// `entity prune-orphans` is dry-run by default with `--apply` opt-in,
+/// "because nobody looks at these rows, and deleting graph rows as a
+/// side effect of a checkout sweep is exactly the surprise that
+/// convention exists to prevent". So there is no companion writer to
+/// this function and the absence is deliberate.
+///
+/// Upstream also wraps the whole thing in `except Exception: pass` — "a
+/// diagnostic that breaks the command it annotates is worse than no
+/// diagnostic". **Not reproduced here**, and this is the divergence to
+/// read twice: the `Result` is propagated. Swallowing belongs to the
+/// caller, which is the command, and it is the caller that can tell the
+/// difference between "the count is 0" and "the count could not be
+/// taken" — upstream cannot, because `pass` makes both print nothing.
+/// The step that writes the command inherits the choice; this function
+/// does not make it on that step's behalf.
+///
+/// # A NULL `external_ref` counts as an orphan on both engines
+///
+/// `entities.external_ref` is nullable and the predicate compares it
+/// with `=`, so a NULL yields NULL against every candidate row, the
+/// `NOT EXISTS` is satisfied and the entity is counted. Identical on
+/// SQLite and Postgres — three-valued logic is the one thing they never
+/// disagree about — and `||` is concatenation on both, over two `NOT
+/// NULL` columns. 0 of the 2,552 live `File` entities have a NULL
+/// `external_ref`, measured 2026-11-30, so the branch is unobserved
+/// rather than unreachable.
+///
+/// Live answer **0** on 2026-11-30: 2,552 `File` entities and 2,552
+/// active `project_files` rows, matched. The 1,969 are gone.
+pub fn orphaned_file_entities(store: &dyn Store) -> Result<i64> {
+    let row = store
+        .query_opt(
+            "SELECT COUNT(*) AS n
+               FROM entities e
+              WHERE e.kind = 'File'
+                AND NOT EXISTS (
+                    SELECT 1 FROM project_files pf
+                      JOIN projects p ON p.id = pf.project_id
+                     WHERE pf.status = 'active'
+                       AND e.external_ref = p.slug || '/' || pf.file_path)",
+            &[],
+        )
+        .context("counting File entities whose source row is gone")?;
+    // Unreachable `None`, answered with 0 — see `orphaned_snapshots`,
+    // whose note this shares. Upstream's `(row or {}).get('n', 0)` is
+    // the same choice.
+    match row {
+        Some(r) => r.get_i64(0).context("orphaned File entity count"),
+        None => Ok(0),
+    }
 }
 
 #[cfg(test)]
@@ -1758,6 +1998,35 @@ mod tests {
         assert!(observations(&c, "Generation", "box1", 50)
             .unwrap()
             .is_empty());
+    }
+
+    /// The four arms of `_report_cascade_orphans`' predicate, over the
+    /// five rows `fixture_with_orphan_files` adds. Three of the four
+    /// `File` rows are orphans; the matched one and the non-`File` one
+    /// are not.
+    ///
+    /// Every exclusion here is a predicate a port could plausibly drop,
+    /// and dropping any one of the three changes the answer: without
+    /// `kind = 'File'` the `Dir` row joins and the count is 4; without
+    /// `pf.status = 'active'` the deleted `gone.txt` matches and it is
+    /// 2; without the slug in the concatenation `alpha/never.rs` would
+    /// have nothing to compare against at all.
+    #[test]
+    fn checkouts_gc_counts_only_file_entities_with_no_active_source_row() {
+        let c = testdb::fixture_with_orphan_files();
+        assert_eq!(orphaned_file_entities(&c).unwrap(), 3);
+    }
+
+    /// The base fixture holds no `File` entity, so the count is 0 — the
+    /// answer the live database gives today, and the one
+    /// `admin checkout-gc` prints nothing for. Worth its own test
+    /// because the `if n:` that suppresses the line is the caller's and
+    /// 0 is therefore the value that has to be distinguishable from a
+    /// query that returned no row.
+    #[test]
+    fn no_file_entities_is_zero_orphans_rather_than_no_row() {
+        let c = testdb::fixture();
+        assert_eq!(orphaned_file_entities(&c).unwrap(), 0);
     }
 
     /// A cycle must terminate. `sp1 -used-by-> box1` closes the loop

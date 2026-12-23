@@ -544,3 +544,217 @@ fn every_type_name_in_the_table_is_reached() {
         );
     }
 }
+
+// ---------------------------------------------------------------------
+// The *other* `classify_path`: the checkout-role rule.
+//
+// A second reference module in this file, and the arrangement is
+// `tree_parity.rs`'s — that file drives `importer.scanner`,
+// `importer.content` and `cli.commands.commit` for the same reason.
+// Here the reason is the name: upstream has two functions called
+// `classify_path`, one on `importer.scanner` (179 regexes, a file type)
+// and one on `repositories.checkout_repository.CheckoutRepository`
+// (three lines, a checkout role). A reader who finds one and assumes
+// the other is covered is the failure this co-location prevents.
+//
+// `python3` from PATH rather than the launcher's interpreter, which is
+// the convention of the two tests above and is safe for a sharper
+// reason than convention: `CheckoutRepository.classify_path` is two
+// `in` tests on a `str`, so it touches no `pathlib` and none of the
+// 3.13-vs-3.14 differences step 39 measured can reach it. Stated
+// because `tree_parity.rs` had to go the other way and the next reader
+// will wonder why this did not.
+
+/// The oracle, importing the reference rather than restating it.
+///
+/// A `@staticmethod`, so no instance and therefore **no database**:
+/// verified 2026-11-29 that importing `repositories.checkout_repository`
+/// and calling it opens nothing, which is what lets this stay in a file
+/// whose other arms are hermetic apart from `PYTHONPATH`.
+const ROLE_ORACLE: &str = r#"
+import sys
+from repositories.checkout_repository import CheckoutRepository
+
+for line in sys.stdin:
+    print(CheckoutRepository.classify_path(line.rstrip("\n")))
+"#;
+
+/// Paths that probe the role rule rather than the type table.
+///
+/// Three groups, and the second and third are the ones a reading of the
+/// function would not produce:
+///
+///   * the live layout — both roots, with and without the session
+///     component, plus the shapes `project set-repo` can register;
+///   * the substring traps. Python's rule is `'…' in p`, not a prefix
+///     test, so a root nested anywhere inside another path still
+///     classifies, and a path holding **both** markers takes `edit`
+///     because that test runs first;
+///   * the near-misses that make the markers' exact spelling
+///     load-bearing — a missing leading slash, a missing trailing
+///     slash, `checkout` singular, and the plural directory as a
+///     *file*.
+///
+/// The empty string is in here deliberately: it is `scratch` on both
+/// sides, and it is the one input a caller can reach by passing an
+/// unset variable through.
+fn role_corpus() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    const ROOTS: &[&str] = &[
+        "/home/t/.config/templedb/checkouts",
+        "/home/t/.config/templedb/edit-workspaces",
+        "/root/.config/templedb/checkouts",
+        // A nested root: `in` finds it, a prefix test does not.
+        "/mnt/backup/home/t/.config/templedb/checkouts",
+        "/mnt/backup/home/t/.config/templedb/edit-workspaces",
+        // The near-misses. `.config` without the leading slash, the
+        // singular directory, and a different parent.
+        "home/t/.config/templedb/checkouts",
+        "/home/t/.config/templedb/checkout",
+        "/home/t/.config/templedb/edit-workspace",
+        "/home/t/.local/share/templedb/checkouts",
+        "/home/t/src",
+        "/tmp",
+    ];
+    const TAILS: &[&str] = &[
+        "",
+        "/alpha",
+        "/alpha/",
+        "/alpha/agent-1",
+        "/alpha/agent-1/crates/templedb-db",
+        // The marker as a file rather than a directory.
+        ".tar",
+    ];
+    for root in ROOTS {
+        for tail in TAILS {
+            out.push(format!("{root}{tail}"));
+        }
+    }
+    // Both markers in one path, in both orders. `edit` wins either way,
+    // because the test order decides and not the position.
+    out.push(
+        "/home/t/.config/templedb/edit-workspaces/alpha/s/.config/templedb/checkouts/x".to_string(),
+    );
+    out.push(
+        "/home/t/.config/templedb/checkouts/alpha/s/.config/templedb/edit-workspaces/x".to_string(),
+    );
+    // Degenerate inputs a caller can reach with an unset variable or a
+    // relative path.
+    out.push(String::new());
+    out.push("/".to_string());
+    out.push(".".to_string());
+    out.push("alpha".to_string());
+    // And the two markers alone, which is the shortest string that can
+    // match at all.
+    out.push("/.config/templedb/checkouts/".to_string());
+    out.push("/.config/templedb/edit-workspaces/".to_string());
+    out
+}
+
+/// [`templedb_db::classify_checkout_path`] agrees with CPython's
+/// `CheckoutRepository.classify_path` on every path in
+/// [`role_corpus`], and the three values it can return are the three
+/// the port's enum spells.
+///
+/// # Why this is worth an oracle at all
+///
+/// The function is three lines, and the reason to diff it rather than
+/// read it is that it decides which *directory a command writes to*.
+/// Upstream's own docstring is explicit that two implementations of
+/// this rule must agree — migration 113 applied it in SQL at backfill,
+/// `create_or_update` applies it at creation, and "a path classified
+/// one way at backfill and the other at creation would make a tree
+/// appear or vanish from resolution depending on which wrote the row
+/// last". A port is a third implementation of the same rule, so it
+/// inherits that requirement rather than being exempt from it.
+///
+/// The second assertion is the one that would catch a *reordering*.
+/// Both markers in one path is the only input where the two branches
+/// compete, and a port that tested `checkouts/` first would answer
+/// `canonical` where upstream answers `edit` — on a path that looks
+/// unreachable and is exactly what nesting an edit workspace inside a
+/// published tree produces.
+#[test]
+#[ignore = "needs python3 and repositories.checkout_repository as the reference oracle"]
+fn the_checkout_role_rule_matches_cpythons_checkout_repository() {
+    let paths = role_corpus();
+    let mut input = String::new();
+    for p in &paths {
+        assert!(!p.contains('\n'), "the corpus must not hold a newline");
+        input.push_str(p);
+        input.push('\n');
+    }
+
+    let mut child = Command::new("python3")
+        .arg("-c")
+        .arg(ROLE_ORACLE)
+        .env("PYTHONPATH", reference_pythonpath())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("python3 must be on PATH for this test");
+    // No writer thread, unlike `ask_cpython`: this corpus is ~70 lines
+    // in and ~70 out, which is three orders of magnitude inside a pipe
+    // buffer. The deadlock that test's comment describes needs ~19,000.
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .expect("writing the role corpus to the oracle failed");
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "role oracle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    let answers: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        answers.len(),
+        paths.len(),
+        "role oracle returned {} answers for {} paths",
+        answers.len(),
+        paths.len()
+    );
+
+    let mut disagreements: Vec<String> = Vec::new();
+    for (path, expected) in paths.iter().zip(&answers) {
+        let got = templedb_db::classify_checkout_path(path).as_str();
+        if got != *expected {
+            disagreements.push(format!("{path:?}: cpython {expected:?}, port {got:?}"));
+        }
+    }
+    assert!(
+        disagreements.is_empty(),
+        "{} of {} checkout paths classify differently:\n{}",
+        disagreements.len(),
+        paths.len(),
+        disagreements.join("\n")
+    );
+
+    // The answer set, not just the answers. A rule that returned one
+    // value for everything would pass the loop above if the corpus
+    // happened to be uniform, and this says the corpus is not — and
+    // that CPython's three values are exactly the three the port's
+    // enum spells, so the enum cannot drift from the column.
+    let seen: std::collections::BTreeSet<&str> = answers.iter().copied().collect();
+    assert_eq!(
+        seen,
+        ["canonical", "edit", "scratch"].into_iter().collect(),
+        "the corpus must reach all three roles and CPython must return no fourth"
+    );
+
+    // The competing-marker case, asserted by name rather than left to
+    // the loop. This is the input the two branches disagree about, so
+    // it should fail with its own message.
+    assert_eq!(
+        templedb_db::classify_checkout_path(
+            "/home/t/.config/templedb/edit-workspaces/alpha/s/.config/templedb/checkouts/x"
+        )
+        .as_str(),
+        "edit",
+        "`edit-workspaces` is tested before `checkouts`, so a path holding both is `edit`"
+    );
+}

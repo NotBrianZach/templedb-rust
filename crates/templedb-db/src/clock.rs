@@ -384,6 +384,52 @@ pub fn julian_day(timestamp: &str) -> Option<f64> {
     julian_day_ms(timestamp).map(|ms| ms as f64 / MS_PER_DAY as f64)
 }
 
+/// SQLite's one-argument `datetime(X)`: the time string normalised to
+/// `YYYY-MM-DD HH:MM:SS`, or `None` for one it cannot read.
+///
+/// [`julian_day_ms`] then [`timestamp_of_ms`], which is what SQLite
+/// itself does — both functions run the same time-string parser into the
+/// same `iJD`, and `datetime` is the one that formats it back. So
+/// `datetime(X) IS NULL` and `julianday(X) IS NULL` agree on every
+/// input by construction here, as they do there.
+///
+/// # Why this exists, which is a sort and not a display
+///
+/// `cli/commands/vcs.py`'s `_active_merges` ends
+/// `ORDER BY datetime(started_at)`, and that is a SQLite function with
+/// no Postgres equivalent — the same shape as the `julianday` arithmetic
+/// this module's header is about, one query over. A port that spelled
+/// the ordering in SQL would need two dialects and would be comparing
+/// two different normalisations; a port that dropped the call and sorted
+/// on the raw column would be a **different order**, not a laxer one.
+/// Measured 2026-12-13 over seven generated rows: SQLite answers
+/// `ORDER BY datetime(started_at)` as `9, 6, 8, 7, 3, 4, 5` and
+/// `ORDER BY started_at` as `6, 9, 7, 8, 5, 4, 3`, which share no
+/// position. A `T` separator sorts above a space (0x54 > 0x20) and a
+/// `+05:00` suffix moves the instant by five hours while leaving the
+/// text where it was.
+///
+/// So [`crate::active_merges`] sorts in Rust on this, which makes the
+/// two backends agree by construction rather than by two SQL strings
+/// that have to be kept in step.
+///
+/// # Why the key is this string and not the millisecond count
+///
+/// Because `datetime` **truncates**, and the sort is over its output.
+/// `2026-12-05 12:00:00.750` and `2026-12-05 12:00:00` are 750 ms apart
+/// and are the *same* key — SQLite returns `2026-12-05 12:00:00` for
+/// both, so they tie. Sorting on [`julian_day_ms`] would order them and
+/// would be wrong about a comparison upstream does not make. Comparing
+/// the rendered strings is also exactly order-equivalent to comparing
+/// the instants within the range SQLite accepts, because the format is
+/// fixed-width, zero-padded and four-digit-year: `julian_day_ms` refuses
+/// anything that is not `YYYY-` at byte 4, so no five-digit year can
+/// reach `timestamp_of_ms`'s `{year:04}` and break the lexicographic
+/// order.
+pub fn sqlite_datetime(timestamp: &str) -> Option<String> {
+    julian_day_ms(timestamp).map(timestamp_of_ms)
+}
+
 /// Milliseconds since the Julian epoch back to `YYYY-MM-DD HH:MM:SS`,
 /// truncating sub-second precision the way `datetime('now')` does.
 pub fn timestamp_of_ms(ms: i64) -> String {
@@ -393,6 +439,229 @@ pub fn timestamp_of_ms(ms: i64) -> String {
     let (year, month, day) = civil_from_days(days);
     let (hour, minute, second) = (rem / 3600, (rem % 3600) / 60, rem % 60);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
+/// CPython's
+/// `datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=utc).timestamp()`.
+///
+/// `None` where Python raises `ValueError`, which is what its one
+/// caller does with it: [`crate::working_state_staleness`] turns the
+/// exception into the reason string "cached scan timestamp is
+/// unreadable" and rescans.
+///
+/// # Why this is not [`julian_day`]
+///
+/// Both parse `YYYY-MM-DD HH:MM:SS` and they are not the same parser,
+/// because they are reproductions of two different programs.
+/// [`julian_day`] is SQLite's, which is what *writes* this column —
+/// `datetime('now')` — and it accepts a `T` separator, fractional
+/// seconds and a zone offset. `strptime` is what *reads* it back in
+/// `vcs status`, and it accepts none of those: a trailing `Z` is
+/// "unconverted data remains" and raises. Using the permissive parser
+/// here would make the port call a timestamp readable that upstream
+/// rejects, and the two answers are different *commands* — a silent
+/// rescan versus a printed reason.
+///
+/// # The format string is five literals and six fields, and three of
+/// them are looser than they look
+///
+/// `_strptime` builds a regex from the format and the pieces are not
+/// fixed-width. `%m`, `%d`, `%H`, `%M` and `%S` each accept **one or
+/// two digits**, so `2026-1-2 3:4:5` parses; only `%Y` is exactly four.
+/// The literal space becomes `\s+` — `_strptime` substitutes
+/// `re.compile(r'\s+')` over the whole format first — so a tab, or
+/// three spaces, parses too. And the match is `re.match`, anchored at
+/// the start only, with an explicit length check afterwards for the
+/// end; so leading whitespace fails on `%Y` and trailing whitespace
+/// fails on the length check, by two different mechanisms that happen
+/// to agree.
+///
+/// `%d` has a fifth alternative that is not a digit at all —
+/// `3[01]|[12]\d|0[1-9]|[1-9]| [1-9]` — so a **space-padded** day
+/// parses: `2026-01- 2 03:04:05` is the 2nd. Reproduced, for four
+/// lines, because the alternative is a parser that rejects a string the
+/// reference accepts and nothing would ever have found out.
+///
+/// Two upper bounds are the regex's rather than the calendar's. `%S`
+/// matches `60` and `61` for leap seconds, and `%d` matches `31` for
+/// every month — in both cases `_strptime` succeeds and the
+/// `datetime(...)` constructor underneath `strptime` is what raises.
+/// Reproduced as one `None` because the caller cannot tell them apart:
+/// `datetime.strptime` is `_strptime_datetime`, which lets both come
+/// out as the same `ValueError`.
+///
+/// # One divergence, named rather than discovered later
+///
+/// Python's `\d` on a `str` pattern is **Unicode `Nd`**, and `int()`
+/// accepts the same set, so `٢٠٢٦-01-02 03:04:05` parses upstream and
+/// returns `None` here. Not reproduced, and the reason is that the
+/// reproduction costs a Unicode category table: `char::is_numeric` is
+/// `N*` rather than `Nd` — it would accept `Ⅻ` and `½`, which Python's
+/// `\d` rejects — and `char::to_digit` is ASCII-only, so there is no
+/// `std` predicate for the right set and no `str::parse` that reads
+/// one. `classify.rs` carries two Python character classes already and
+/// pays for them in an oracle over every code point; a third, for a
+/// column SQLite's `datetime('now')` writes, would be paying that
+/// again for an input no row can hold.
+///
+/// Exposure is **0**: `vcs_working_state.last_modified` is written only
+/// by `datetime('now')`, and measured 2026-11-24 all **1,995 live rows,
+/// 75 distinct values**, are ASCII `YYYY-MM-DD HH:MM:SS` — no NULL, no
+/// blank, nothing else. The divergence is *pinned* by the
+/// oracle rather than merely admitted — if CPython ever stopped
+/// accepting it, the test that asserts this one case differs would
+/// fail and the note would come down.
+pub fn strptime_utc_seconds(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    // `%Y`: exactly four digits, and the anchor. A leading space, a
+    // sign or a five-digit year all fail here.
+    if b.len() < 4 || !b[..4].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let year: i64 = field(&s[..4])?;
+    let mut at = 4;
+
+    // `-%m-%d`, each one to two digits.
+    let (month, day) = {
+        let next = |at: &mut usize, lo: i64, hi: i64| -> Option<i64> {
+            if b.get(*at) != Some(&b'-') {
+                return None;
+            }
+            *at += 1;
+            let (v, used) = digits(b, *at, 2)?;
+            *at += used;
+            if !(lo..=hi).contains(&v) {
+                return None;
+            }
+            Some(v)
+        };
+        // `%m` is `1[0-2]|0[1-9]|[1-9]`. The range is that
+        // alternation's extent.
+        let month = next(&mut at, 1, 12)?;
+        // `%d` is `3[01]|[12]\d|0[1-9]|[1-9]| [1-9]`, whose last
+        // alternative is a space and a digit. Tried after the digit
+        // forms, which is the regex's own order.
+        let day = match next(&mut at, 1, 31) {
+            Some(d) => d,
+            None => space_padded_day(b, &mut at)?,
+        };
+        (month, day)
+    };
+
+    // The format's literal space, which `_strptime` turned into `\s+`
+    // by substituting over the whole format before compiling it. So at
+    // least one, and any number.
+    let rest = s.get(at..)?;
+    let trimmed = rest.trim_start_matches(python_space);
+    if trimmed.len() == rest.len() {
+        return None;
+    }
+    let t = trimmed.as_bytes();
+    let mut at = 0usize;
+
+    // `%H:%M:%S`, each one to two digits, the first without a leading
+    // separator.
+    let (hour, used) = digits(t, at, 2)?;
+    at += used;
+    let colon = |at: &mut usize, lo: i64, hi: i64| -> Option<i64> {
+        if t.get(*at) != Some(&b':') {
+            return None;
+        }
+        *at += 1;
+        let (v, used) = digits(t, *at, 2)?;
+        *at += used;
+        if !(lo..=hi).contains(&v) {
+            return None;
+        }
+        Some(v)
+    };
+    let minute = colon(&mut at, 0, 59)?;
+    // `6[0-1]|[0-5]\d|\d`: the regex's bound, not the calendar's.
+    let second = colon(&mut at, 0, 61)?;
+    // Python's "unconverted data remains".
+    if at != t.len() || hour > 23 {
+        return None;
+    }
+    // What `datetime(...)` refuses after `_strptime` has accepted it.
+    if second > 59 || day > days_in_month(year, month) {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    // `.timestamp()` on an aware datetime is exact to the microsecond
+    // and this has none, so the result is a whole number of seconds —
+    // integer arithmetic first and one conversion at the end, rather
+    // than accumulating in `f64`.
+    Some((days * 86_400 + hour * 3_600 + minute * 60 + second) as f64)
+}
+
+/// `%d`'s ` [1-9]` alternative: a space and one digit, 1 through 9.
+///
+/// Advances `at` past both on success and leaves it alone otherwise,
+/// which is the regex engine's backtrack — the digit forms were tried
+/// first and failed.
+fn space_padded_day(b: &[u8], at: &mut usize) -> Option<i64> {
+    // A literal `' '`, not Python's `\s`: the alternative is written
+    // with a space in `_strptime`'s table and a space is what it
+    // matches. A tab here fails upstream too.
+    if b.get(*at) != Some(&b' ') {
+        return None;
+    }
+    let d = *b.get(*at + 1)?;
+    if !(b'1'..=b'9').contains(&d) {
+        return None;
+    }
+    *at += 2;
+    Some((d - b'0') as i64)
+}
+
+/// `Py_UNICODE_ISSPACE`, which is what Python's `\s` means for a `str`
+/// pattern.
+///
+/// `char::is_whitespace` is the Unicode `White_Space` property and the
+/// two agree on every code point **except four**: CPython also treats
+/// `U+001C`–`U+001F` — the file, group, record and unit separators — as
+/// space, and Unicode does not. Spelled out rather than approximated
+/// because `trim_start` would have been a one-token answer that is
+/// wrong on exactly the four inputs nobody would think to test.
+///
+/// `pub(crate)` since step 50, which is the second borrower and the
+/// first outside this module: `str.strip()` uses the same predicate, so
+/// `treecommit::python_tags` splitting `--tags` has to strip the four
+/// separators too. Shared rather than re-spelled for `python_float`'s
+/// reason — one declarer per fact about CPython — and the code-point
+/// sweep in `tests/tree_parity.rs` already pins it.
+pub(crate) fn python_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// One to `max` ASCII digits at `at`, with how many were consumed.
+///
+/// `_strptime`'s field widths: every numeric directive but `%Y` is
+/// `one or two digits`, greedy, so `2026-1-23` reads the month as 1 and
+/// not as 12.
+fn digits(b: &[u8], at: usize, max: usize) -> Option<(i64, usize)> {
+    let mut used = 0;
+    while used < max && b.get(at + used).is_some_and(u8::is_ascii_digit) {
+        used += 1;
+    }
+    if used == 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(&b[at..at + used]).ok()?;
+    Some((text.parse().ok()?, used))
+}
+
+/// Days in a proleptic Gregorian month, for the check `datetime`'s
+/// constructor makes and `_strptime`'s regex cannot.
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 0,
+    }
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date.
@@ -641,5 +910,104 @@ mod tests {
         assert_eq!(ts.len(), 19, "{ts}");
         let round_tripped = Clock::at(&ts).unwrap();
         assert!(round_tripped.hours_since(&ts).unwrap().abs() < 1e-9);
+    }
+
+    /// `strptime` accepts the format the column holds, and the three
+    /// looser forms the directives also accept.
+    ///
+    /// Hermetic, so these are transcription checks;
+    /// `clock_parity.rs` compares the same strings against CPython.
+    #[test]
+    fn strptime_reads_what_the_directives_accept() {
+        // The only form `datetime('now')` writes.
+        assert_eq!(
+            strptime_utc_seconds("1970-01-01 00:00:00"),
+            Some(0.0),
+            "the epoch itself"
+        );
+        assert_eq!(
+            strptime_utc_seconds("2026-11-24 06:30:00"),
+            Some(1_795_501_800.0)
+        );
+        // One-digit months, days, hours, minutes and seconds: every
+        // numeric directive but `%Y` is one-or-two.
+        assert_eq!(
+            strptime_utc_seconds("2026-1-2 3:4:5"),
+            strptime_utc_seconds("2026-01-02 03:04:05")
+        );
+        // `%d`'s fifth alternative, which is a space and a digit.
+        assert_eq!(
+            strptime_utc_seconds("2026-01- 2 03:04:05"),
+            strptime_utc_seconds("2026-01-02 03:04:05")
+        );
+        // The literal space is `\s+`.
+        assert_eq!(
+            strptime_utc_seconds("2026-01-02\t03:04:05"),
+            strptime_utc_seconds("2026-01-02 03:04:05")
+        );
+        assert_eq!(
+            strptime_utc_seconds("2026-01-02   03:04:05"),
+            strptime_utc_seconds("2026-01-02 03:04:05")
+        );
+        // `U+001F`, which Python's `\s` matches and Unicode's
+        // `White_Space` does not.
+        assert_eq!(
+            strptime_utc_seconds("2026-01-02\u{1f}03:04:05"),
+            strptime_utc_seconds("2026-01-02 03:04:05")
+        );
+        // A leap year, so the day check is not a fixed table.
+        assert!(strptime_utc_seconds("2024-02-29 00:00:00").is_some());
+    }
+
+    /// And rejects everything else, including three things SQLite's own
+    /// parser accepts.
+    ///
+    /// The last group is the reason this is not [`julian_day_ms`]: the
+    /// parser that writes this column reads all three, and the parser
+    /// that reads it back raises on all three — which decides between
+    /// two different reasons `vcs status` prints.
+    #[test]
+    fn strptime_rejects_what_strptime_rejects() {
+        for bad in [
+            "",
+            "not a date",
+            "2026-13-01 00:00:00",  // month 13
+            "2026-02-30 00:00:00",  // the constructor's calendar check
+            "2026-00-01 00:00:00",  // month 0
+            "2026-01-00 00:00:00",  // day 0
+            "2026-01-02 24:00:00",  // `%H` stops at 23
+            "2026-01-02 03:60:00",  // `%M` stops at 59
+            "2026-01-02 03:04:60",  // `%S` matches it, `datetime` raises
+            "2026-01-02 03:04:62",  // `%S` does not even match it
+            "202-01-02 03:04:05",   // `%Y` is exactly four digits
+            "20267-01-02 03:04:05", // and not five
+            " 2026-01-02 03:04:05", // the match is anchored
+            "2026-01-02 03:04:05 ", // "unconverted data remains"
+            "2026-01-02 03:04",     // `%S` is not optional
+            "2026-01-0203:04:05",   // `\s+` needs one
+            "2026/01/02 03:04:05",  // the literals are literal
+            // Accepted by SQLite's `julianday`, rejected here.
+            "2026-01-02T03:04:05",
+            "2026-01-02 03:04:05Z",
+            "2026-01-02 03:04:05.500",
+        ] {
+            assert_eq!(
+                strptime_utc_seconds(bad),
+                None,
+                "{bad:?} should not parse as strptime's format"
+            );
+        }
+        // The three SQLite-only forms really are the ones that differ,
+        // which is the half of the claim a rejection list cannot make.
+        for sqlite_only in [
+            "2026-01-02T03:04:05",
+            "2026-01-02 03:04:05Z",
+            "2026-01-02 03:04:05.500",
+        ] {
+            assert!(
+                julian_day_ms(sqlite_only).is_some(),
+                "{sqlite_only:?} is supposed to be a form SQLite accepts"
+            );
+        }
     }
 }

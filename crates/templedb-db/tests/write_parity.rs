@@ -59,6 +59,17 @@ struct Fixture {
     /// past rather than collided with, which is the kind of leak that
     /// never fails and never stops growing.
     sessions: Vec<i64>,
+    /// `file_types.type_name`s this fixture is responsible for, seeded
+    /// or minted by `file retype --apply`.
+    ///
+    /// Tracked for the reason the sessions are, and one worse:
+    /// `file_types` is the only table these tests touch that is scoped
+    /// to **nothing** — not to a project, not to a session — so a leaked
+    /// row is visible to the next run of every other test. A leak here
+    /// also flips the create arm into the resolve arm silently, which
+    /// would make `the_create_arm_registers_the_type_python_does` pass
+    /// against a row it did not write.
+    types: Vec<String>,
 }
 
 impl Fixture {
@@ -93,6 +104,7 @@ impl Fixture {
             project_id,
             slug: slug.to_string(),
             sessions: Vec::new(),
+            types: Vec::new(),
         }
     }
 
@@ -384,6 +396,182 @@ impl Fixture {
         }
     }
 
+    /// `templedb commit <slug> <dir>`'s commit row, on its own
+    /// transaction, rolling back on a refusal.
+    ///
+    /// No workspace argument, because this half reads no tree — which
+    /// is the property that lets these tests exist at all. `instant` is
+    /// a parameter rather than a constant so two commits in one test
+    /// land at different times and the `updated_at` the second one
+    /// writes is distinguishable from the first's.
+    fn tree_commit(
+        &mut self,
+        message: &str,
+        session: Option<templedb_db::SessionId>,
+        instant: &str,
+    ) -> anyhow::Result<templedb_db::CommitRow> {
+        let clock = Clock::at(instant).unwrap();
+        let project_id = self.project_id;
+        let mut tx = self.writer.transaction()?;
+        let outcome = templedb_db::write_commit_row(
+            &mut tx,
+            &clock,
+            project_id,
+            &templedb_db::TreeCommitOptions {
+                message,
+                author: "write-parity",
+                session,
+            },
+        );
+        match outcome {
+            Ok(o) => {
+                tx.commit()?;
+                Ok(o)
+            }
+            Err(e) => {
+                drop(tx);
+                Err(e)
+            }
+        }
+    }
+
+    /// `_collect_commit_metadata` then `create_commit_metadata`, on its
+    /// own transaction.
+    ///
+    /// The two are called together because that is how `commit()` calls
+    /// them and because the interesting claim spans both: which columns
+    /// the INSERT *names* is decided by which fields the collect step
+    /// left `None`.
+    fn tree_commit_metadata(
+        &mut self,
+        commit_id: i64,
+        opts: &templedb_db::MetadataOptions<'_>,
+        total: usize,
+        instant: &str,
+    ) -> anyhow::Result<(i64, templedb_db::CommitMetadata)> {
+        let clock = Clock::at(instant).unwrap();
+        let decided = templedb_db::collect_commit_metadata(opts, total);
+        let mut tx = self.writer.transaction()?;
+        let outcome = templedb_db::write_commit_metadata(&mut tx, &clock, commit_id, &decided);
+        match outcome {
+            Ok(id) => {
+                tx.commit()?;
+                Ok((id, decided))
+            }
+            Err(e) => {
+                drop(tx);
+                Err(e)
+            }
+        }
+    }
+
+    /// The `vcs_commit_metadata` row for one commit, as all ten carried
+    /// content columns plus `created_at`.
+    ///
+    /// Selected with SQL for `session_head`'s reason: no ported reader
+    /// exists, in either implementation. The two `Option<i32>`s are the
+    /// point of the whole helper — the subset declares `is_breaking` and
+    /// `ai_assisted` with **no DEFAULT**, so `Some(0)` proves the INSERT
+    /// named the column and `None` would prove it did not. That is the
+    /// one way the dead-`DEFAULT 0` claim is observable rather than
+    /// merely read off Python's source.
+    #[allow(clippy::type_complexity)]
+    fn metadata_row(
+        &mut self,
+        commit_id: i64,
+    ) -> Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<String>,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    )> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_opt(
+                "SELECT intent, change_type, scope, is_breaking, impact_level,
+                        ai_assisted, ai_tool, confidence_level, tags, created_at
+                   FROM vcs_commit_metadata WHERE commit_id = $1",
+                &[&commit_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.map(|r| {
+            (
+                r.get(0),
+                r.get(1),
+                r.get(2),
+                r.get(3),
+                r.get(4),
+                r.get(5),
+                r.get(6),
+                r.get(7),
+                r.get(8),
+                r.get(9),
+            )
+        })
+    }
+
+    /// The `vcs_session_heads` row for one (session, branch), read back
+    /// as `(id, head_commit_id, base_commit_id, updated_at)`.
+    ///
+    /// Read with SQL rather than through a ported reader because there
+    /// is no ported reader: this table has none in either
+    /// implementation outside the block that writes it. That is also
+    /// why it is the one table these tests verify by selecting their
+    /// own columns instead of by cross-reading.
+    fn session_head(
+        &mut self,
+        session: i64,
+        branch_id: i64,
+    ) -> Option<(i64, i64, Option<i64>, String)> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_opt(
+                "SELECT id, head_commit_id, base_commit_id, updated_at
+                   FROM vcs_session_heads
+                  WHERE session_id = $1 AND branch_id = $2",
+                &[&session, &branch_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+    }
+
+    /// `vcs_commits.session_id` for one commit.
+    fn commit_session(&mut self, commit_id: i64) -> Option<i64> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_one(
+                "SELECT session_id FROM vcs_commits WHERE id = $1",
+                &[&commit_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.get(0)
+    }
+
+    /// The project's branches as `(id, name, is_default)`.
+    fn branch_rows(&mut self) -> Vec<(i64, String, Option<i32>)> {
+        let mut tx = self.writer.transaction().unwrap();
+        let rows = tx
+            .query(
+                "SELECT id, branch_name, is_default FROM vcs_branches
+                  WHERE project_id = $1 ORDER BY id",
+                &[&self.project_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        rows.iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect()
+    }
+
     /// The commit log, **through the ported `vcs log` reader**.
     fn log(&self) -> Vec<templedb_db::CommitEntry> {
         let url = scratch_url().unwrap();
@@ -566,6 +754,368 @@ impl Fixture {
     }
 }
 
+/// The `file retype --apply` half of the fixture.
+///
+/// The scratch database holds the subset's *shape* and none of its data
+/// — `just pg-scratch-schema` loads the DDL and `mirror` is forbidden
+/// to touch it — so `file_types` starts **empty** here. That inverts the
+/// live situation, where 188 rows exist and exactly one classifier name
+/// has no row: in this database every name hits the create arm unless a
+/// test seeds it first. Which is convenient, and is also the one way
+/// these tests could mislead, so both arms are driven explicitly rather
+/// than left to whatever the table happens to hold.
+impl Fixture {
+    /// Seed a `file_types` row, with values that are **not**
+    /// `file retype --apply`'s two literals.
+    ///
+    /// An explicit id for [`Fixture::branch`]'s reason — `MAX(id) +
+    /// 1000` keeps a hand-built row clear of a mirrored one — and
+    /// because supplying one proves the identity added for this step is
+    /// `BY DEFAULT` rather than `ALWAYS`, the same thing
+    /// [`Fixture::stage`] proves for `vcs_working_state`.
+    fn file_type(&mut self, name: &str, category: &str) -> i64 {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_one(
+                "INSERT INTO file_types (id, type_name, category, description, created_at)
+                 VALUES ((SELECT COALESCE(MAX(id), 0) + 1000 FROM file_types), $1, $2, $3, $4)
+                 RETURNING id",
+                &[&name, &category, &"seeded by write-parity", &STAGE_INSTANT],
+            )
+            .unwrap();
+        let id: i64 = row.get(0);
+        tx.commit().unwrap();
+        self.types.push(name.to_string());
+        id
+    }
+
+    /// A `project_files` row at `path` recorded as `type_id`, with no
+    /// content.
+    ///
+    /// `file set` is the wrong tool for this: `retype` reads
+    /// `project_files` alone and `file set` would insert a
+    /// `file_contents` row and a blob as well, so the fixture would be
+    /// testing two writes at once. It also cannot choose the type —
+    /// `file set`'s insert takes whatever `_get_file_type_id` hands it,
+    /// which is the classifier, which is the thing under test.
+    fn recorded(&mut self, path: &str, type_id: i64) -> i64 {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_one(
+                "INSERT INTO project_files (project_id, file_path, status, file_type_id)
+                 VALUES ($1, $2, 'active', $3)
+                 RETURNING id",
+                &[&self.project_id, &path, &type_id],
+            )
+            .unwrap();
+        let id: i64 = row.get(0);
+        tx.commit().unwrap();
+        id
+    }
+
+    /// Propose and apply in one transaction, which is what the CLI does.
+    ///
+    /// Returns the proposal *and* the outcome, because the two together
+    /// are the command: the proposal is what stdout reports and the
+    /// outcome is what was written, and a test that saw only one of them
+    /// could not catch the two disagreeing.
+    fn retype(
+        &mut self,
+        clock_at: &str,
+    ) -> (templedb_db::RetypeProposal, templedb_db::RetypeApplied) {
+        let clock = Clock::at(clock_at).unwrap();
+        let filter = templedb_db::RetypeFilter {
+            project_id: Some(self.project_id),
+            from_type: None,
+        };
+        let mut tx = self.writer.transaction().unwrap();
+        let proposal = templedb_db::propose_retype_in_tx(&mut tx, &filter).unwrap();
+        let applied = templedb_db::apply_retype(&mut tx, &clock, &proposal.changes).unwrap();
+        tx.commit().unwrap();
+        (proposal, applied)
+    }
+
+    /// One `file_types` row as `(category, description, created_at)`.
+    fn type_row(&self, name: &str) -> Option<(String, Option<String>, String)> {
+        let url = scratch_url().unwrap();
+        let store = templedb_db::PgStore::connect(&url).unwrap();
+        let row = store
+            .query_opt(
+                "SELECT category, description, created_at FROM file_types
+                  WHERE type_name = ?1",
+                &[Value::from(name)],
+            )
+            .unwrap()?;
+        Some((
+            row.get_string(0).unwrap(),
+            row.get_opt_string(1).unwrap(),
+            row.get_string(2).unwrap(),
+        ))
+    }
+
+    /// The `type_name` a path is recorded as, **through `search files`**.
+    ///
+    /// The cross-read, and the only reader in either implementation that
+    /// prints this column: `search files` selects `type_name` from
+    /// `files_with_types_view`, which INNER joins `file_types` on
+    /// `project_files.file_type_id`. So a retype this cannot see is a
+    /// retype `search files` cannot see — and because the join is inner,
+    /// a write that pointed the column at a non-existent id would make
+    /// the file vanish from the result rather than show a wrong type,
+    /// which is a failure this returns `None` for.
+    fn type_through_search(&self, path: &str) -> Option<String> {
+        let url = scratch_url().unwrap();
+        let store = templedb_db::PgStore::connect(&url).unwrap();
+        let (hits, _) = templedb_db::search_files(&store, path, Some(&self.slug)).unwrap();
+        hits.into_iter()
+            .find(|h| h.path == path)
+            .map(|h| h.type_name)
+    }
+
+    // --- step 53: the checkout snapshot refresh ------------------------
+
+    /// A `checkouts` row at `path`, with `last_sync_at` left NULL.
+    ///
+    /// NULL rather than seeded, because that is the state the sync-time
+    /// assertions need to be able to see a write at all — and it is the
+    /// commoner live state: 177 of the 315 rows on 2026-11-29.
+    ///
+    /// `id` is `MAX + 1000` for `projects`'s reason one screen up:
+    /// `checkouts.id` is not an identity column in the subset — only
+    /// `checkout_snapshots` is, of this pair — so the fixture picks a
+    /// value the mirror cannot already hold.
+    fn checkout(&mut self, path: &str) -> i64 {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_one(
+                "INSERT INTO checkouts
+                     (id, project_id, checkout_path, checkout_at, is_active, kind)
+                 VALUES ((SELECT COALESCE(MAX(id), 0) + 1000 FROM checkouts),
+                         $1, $2, '2026-01-01 00:00:00', 1, 'edit')
+                 RETURNING id",
+                &[&self.project_id, &path],
+            )
+            .unwrap();
+        let id: i64 = row.get(0);
+        tx.commit().unwrap();
+        id
+    }
+
+    /// `refresh_checkout_snapshots` on its own transaction.
+    fn tree_commit_snapshots(
+        &mut self,
+        workspace_dir: &str,
+        written: &templedb_db::FilesWritten,
+    ) -> anyhow::Result<templedb_db::SnapshotRefresh> {
+        let clock = Clock::at(SNAPSHOT_INSTANT).unwrap();
+        let project_id = self.project_id;
+        let mut tx = self.writer.transaction()?;
+        let outcome = templedb_db::refresh_checkout_snapshots(
+            &mut tx,
+            &clock,
+            project_id,
+            workspace_dir,
+            written,
+        );
+        match outcome {
+            Ok(o) => {
+                tx.commit()?;
+                Ok(o)
+            }
+            Err(e) => {
+                drop(tx);
+                Err(e)
+            }
+        }
+    }
+
+    /// Every column of the snapshot for one `(checkout, file)` — `id`
+    /// included, because `id` is what the REPLACE assertion is about.
+    fn snapshot(&mut self, checkout_id: i64, file_id: i64) -> Option<(i64, String, i64, String)> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_opt(
+                "SELECT id, content_hash, version, checked_out_at
+                   FROM checkout_snapshots
+                  WHERE checkout_id = $1 AND file_id = $2",
+                &[&checkout_id, &file_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+    }
+
+    /// Plant a snapshot the refresh will have to replace, and hand back
+    /// the id it got — which is the value the REPLACE assertion compares
+    /// against.
+    fn seed_snapshot(
+        &mut self,
+        checkout_id: i64,
+        file_id: i64,
+        hash: &str,
+        version: i64,
+        at: &str,
+    ) -> i64 {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_one(
+                "INSERT INTO checkout_snapshots
+                     (checkout_id, file_id, content_hash, version, checked_out_at)
+                 VALUES ($1, $2, $3, $4, $5)
+                 RETURNING id",
+                &[&checkout_id, &file_id, &hash, &version, &at],
+            )
+            .unwrap();
+        let id: i64 = row.get(0);
+        tx.commit().unwrap();
+        id
+    }
+
+    /// `checkouts.last_sync_at`, which step 53 put in the subset.
+    fn last_sync(&mut self, checkout_id: i64) -> Option<String> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_one(
+                "SELECT last_sync_at FROM checkouts WHERE id = $1",
+                &[&checkout_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        let out: Option<String> = row.get(0);
+        out
+    }
+
+    /// `file_contents.version` for the current row, which is what the
+    /// refresh reads and what the per-file writers just moved.
+    fn content_version(&mut self, file_id: i64) -> Option<i64> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_opt(
+                "SELECT version FROM file_contents WHERE file_id = $1 AND is_current = 1",
+                &[&file_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.map(|r| r.get(0))
+    }
+
+    /// Every column of one `checkouts` row, `id` excluded because the
+    /// caller already has it.
+    ///
+    /// All eight of the rest, deliberately: `create_or_update` names
+    /// seven of the nine in its upsert, and the ninth — `last_sync_at`
+    /// — is the one the statement must leave **alone**, which is the
+    /// assertion upstream's REPLACE bug is about. A helper that
+    /// returned only the interesting columns could not make it.
+    #[allow(clippy::type_complexity)]
+    fn checkout_row(
+        &mut self,
+        id: i64,
+    ) -> Option<(
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<String>,
+        Option<i64>,
+    )> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_opt(
+                "SELECT project_id, checkout_path, branch_name, checkout_at,
+                        last_sync_at, is_active, kind, session_id
+                   FROM checkouts WHERE id = $1",
+                &[&id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.map(|r| {
+            (
+                r.get(0),
+                r.get(1),
+                r.get(2),
+                r.get(3),
+                r.get(4),
+                r.get(5),
+                r.get(6),
+                r.get(7),
+            )
+        })
+    }
+
+    /// `create_or_update` on its own transaction, at a pinned instant.
+    ///
+    /// The instant is a parameter rather than a constant because
+    /// `checkout_at` is the **sort key** resolution orders by, so two
+    /// calls that have to be distinguishable need two values — which
+    /// `STAGE_INSTANT` alone could not give them.
+    fn register(
+        &mut self,
+        at: &str,
+        path: &str,
+        branch: &str,
+        kind: Option<templedb_db::CheckoutKind>,
+        session: Option<i64>,
+    ) -> anyhow::Result<i64> {
+        let clock = Clock::at(at).unwrap();
+        let project_id = self.project_id;
+        let mut tx = self.writer.transaction()?;
+        match templedb_db::create_or_update_checkout(
+            &mut tx, &clock, project_id, path, branch, kind, session,
+        ) {
+            Ok(id) => {
+                tx.commit()?;
+                Ok(id)
+            }
+            Err(e) => {
+                drop(tx);
+                Err(e)
+            }
+        }
+    }
+
+    /// `deactivate`, `clear_snapshots` and `delete`, each on its own
+    /// transaction. One helper per writer rather than one with a mode,
+    /// for `clear_snapshots`'s own reason: the three answer different
+    /// questions about the same row.
+    fn retire(&mut self, checkout_id: i64) -> u64 {
+        let mut tx = self.writer.transaction().unwrap();
+        let n = templedb_db::deactivate_checkout(&mut tx, checkout_id).unwrap();
+        tx.commit().unwrap();
+        n
+    }
+
+    fn wipe_snapshots(&mut self, checkout_id: i64) -> u64 {
+        let mut tx = self.writer.transaction().unwrap();
+        let n = templedb_db::clear_snapshots(&mut tx, checkout_id).unwrap();
+        tx.commit().unwrap();
+        n
+    }
+
+    fn drop_checkout(&mut self, checkout_id: i64) -> (u64, u64) {
+        let mut tx = self.writer.transaction().unwrap();
+        let n = templedb_db::delete_checkout(&mut tx, checkout_id).unwrap();
+        tx.commit().unwrap();
+        n
+    }
+
+    /// How many snapshot rows this fixture's checkouts hold in total.
+    fn snapshot_count(&mut self) -> i64 {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_one(
+                "SELECT COUNT(*) FROM checkout_snapshots
+                  WHERE checkout_id IN (SELECT id FROM checkouts WHERE project_id = $1)",
+                &[&self.project_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.get(0)
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         if let Ok(mut tx) = self.writer.transaction() {
@@ -580,6 +1130,36 @@ impl Drop for Fixture {
                 "UPDATE vcs_branches SET head_commit_id = NULL WHERE project_id = $1",
                 &[&self.project_id],
             );
+            // Before the project, and this one is the subset's *missing*
+            // FK rather than a declared one. `checkouts` CASCADEs from
+            // `projects`, so those rows go on their own — but
+            // `checkout_snapshots.checkout_id` declares no FK here (the
+            // DDL says why: `file_id` could not safely declare one, and
+            // declaring just the other would read as a judgement), so
+            // nothing cascades these. A leak would be invisible rather
+            // than loud: the rows are keyed on a `checkout_id` the next
+            // run's `MAX + 1000` walks past, so they would accumulate
+            // and make `snapshot_count` wrong for whichever test reached
+            // them first. Step 53.
+            let _ = tx.execute(
+                "DELETE FROM checkout_snapshots
+                  WHERE checkout_id IN (SELECT id FROM checkouts WHERE project_id = $1)",
+                &[&self.project_id],
+            );
+            // Before the project, and this one is a real constraint
+            // rather than a convention. `vcs_session_heads.head_commit_id`
+            // references `vcs_commits` with NO ACTION — the live schema's
+            // own choice, so that a commit cannot be deleted out from
+            // under a session's head — so the cascade from `projects`
+            // through `vcs_commits` is *refused* while a head row names
+            // one of them. Leaving these behind does not merely litter;
+            // it makes the project undeletable and every later run of
+            // this suite collide on the slug.
+            let _ = tx.execute(
+                "DELETE FROM vcs_session_heads
+                  WHERE branch_id IN (SELECT id FROM vcs_branches WHERE project_id = $1)",
+                &[&self.project_id],
+            );
             let _ = tx.execute("DELETE FROM projects WHERE slug = $1", &[&self.slug]);
             // After the project, because `vcs_working_state` and
             // `edit_intents` reference these ids in columns that declare
@@ -587,6 +1167,15 @@ impl Drop for Fixture {
             // takes those rows away.
             for id in &self.sessions {
                 let _ = tx.execute("DELETE FROM vcs_sessions WHERE id = $1", &[id]);
+            }
+            // After the project too, because `project_files.file_type_id`
+            // declares no FK here — the live schema does, and the subset
+            // deliberately does not, so these would delete cleanly even
+            // with files still pointing at them. Order kept anyway, so
+            // the cleanup reads in the same dependency order as the
+            // live constraints.
+            for name in &self.types {
+                let _ = tx.execute("DELETE FROM file_types WHERE type_name = $1", &[name]);
             }
             let _ = tx.commit();
         }
@@ -2979,6 +3568,78 @@ fn a_second_proposal_of_the_same_content_reuses_the_blob() {
     assert_eq!(f.intents("two.txt").len(), 1);
 }
 
+/// `content_blobs.created_at` comes from the clock, and it is the
+/// *same* instant as the `file_contents` row written beside it.
+///
+/// The column joined the mirrored subset on 2026-11-23, for a reader:
+/// `scan_changes`'s blob-age discriminator compares it against
+/// `checkouts.checkout_at`. It is `TEXT NOT NULL` with no default in
+/// the subset, so the moment it arrived the shared blob insert — which
+/// had named five columns since the first write — stopped working until
+/// it supplied a value. This is the cross-read for that value, and it
+/// asserts the part that is this port's own: Python's two statements
+/// each evaluate `datetime('now')`, so a write crossing a second
+/// boundary records two timestamps; `store_blob` takes the one its
+/// caller already has.
+///
+/// Both writers of the table are driven, because the whole argument for
+/// `store_blob` being a function is that a change to a shared column
+/// cannot reach one call site and miss the other.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_blob_is_dated_by_the_clock_and_matches_its_content_row() {
+    let mut f = fixture!("wp-blob-created-at");
+    let out = f.set("src/dated.rs", "fn dated() {}\n", None).unwrap();
+
+    let mut tx = f.writer.transaction().unwrap();
+    let row = tx
+        .query_one(
+            "SELECT cb.created_at, fc.updated_at
+               FROM content_blobs cb
+               JOIN file_contents fc ON fc.content_hash = cb.hash_sha256
+               JOIN project_files pf ON pf.id = fc.file_id
+              WHERE pf.project_id = $1 AND pf.file_path = $2 AND fc.is_current = 1",
+            &[&f.project_id, &"src/dated.rs"],
+        )
+        .unwrap();
+    let created: String = row.get(0);
+    let updated: String = row.get(1);
+    tx.commit().unwrap();
+
+    // `Fixture::set` drives the clock at this instant, which is what
+    // makes the value assertable rather than merely non-NULL.
+    assert_eq!(created, "2026-10-21 12:00:00");
+    assert_eq!(
+        created, updated,
+        "one write, one timestamp — the two statements must not be able to straddle a second"
+    );
+    assert!(out.created, "the fixture starts from an unknown path");
+
+    // The other writer of the same statement. `intent create` runs its
+    // own clock, so this checks the column is filled rather than that
+    // it holds `set`'s instant.
+    let created = f.create(
+        "src/proposed.rs",
+        "fn proposed() {}\n",
+        templedb_db::CreateOptions::default(),
+    );
+    let mut tx = f.writer.transaction().unwrap();
+    let row = tx
+        .query_one(
+            "SELECT created_at FROM content_blobs WHERE hash_sha256 = $1",
+            &[&created.new_content_hash],
+        )
+        .unwrap();
+    let proposed_at: String = row.get(0);
+    tx.commit().unwrap();
+    assert_eq!(
+        proposed_at.len(),
+        19,
+        "`YYYY-MM-DD HH:MM:SS`, which is the format the discriminator's \
+         string comparison depends on: {proposed_at:?}"
+    );
+}
+
 /// Content with a NUL survives the proposal, through the same escape
 /// `file set`'s blob insert uses.
 ///
@@ -4433,4 +5094,3306 @@ fn a_marked_file_keeps_its_mode_across_a_commit() {
     // set`'s upsert names `status` and never this column.
     f.set("m.txt", "two\n", None).unwrap();
     assert_eq!(f.mode_through_ls("m.txt").as_deref(), Some("hot-reload"));
+}
+
+// ---------------------------------------------------------------------
+// `file retype --apply`, the eighth write.
+//
+// The one write in this file whose *dry* half is already byte-diffed
+// against Python in the sweep, so these tests are about the half the
+// sweep cannot reach: the two SQL arms, and whether a reader sees what
+// they wrote. The stdout is pinned in `retype.rs` against bytes measured
+// from Python on a copy of the live database, which is the other half of
+// the verification and the half a Postgres cannot provide.
+// ---------------------------------------------------------------------
+
+/// The update arm, cross-read through `search files`.
+///
+/// `search files` is the only reader in *either* implementation that
+/// prints `file_type_id`'s resolved name, so this is the rarest shape
+/// available here — the same one `file mark` had: a write whose effect
+/// is visible through output the byte-diff sweep already verifies
+/// against Python.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_update_arm_is_visible_through_search_files() {
+    let mut f = fixture!("wp-retype-update");
+    // `api_route` is the row `_get_file_type_id`'s old `LIMIT 1`
+    // fallback used to hand out, which is the bug this command exists
+    // to repair. `rust` is where the classifier puts a `.rs` path.
+    let wrong = f.file_type("api_route", "backend");
+    let right = f.file_type("rust", "backend");
+    f.recorded("src/main.rs", wrong);
+
+    assert_eq!(
+        f.type_through_search("src/main.rs").as_deref(),
+        Some("api_route"),
+        "the fixture has to start wrong for the write to be observable"
+    );
+
+    let (proposal, applied) = f.retype("2026-11-19 12:00:00");
+    assert_eq!(proposal.checked, 1);
+    assert_eq!(applied.written, 1);
+    assert_eq!(proposal.changes.len(), 1);
+    assert_eq!(proposal.changes[0].from.as_deref(), Some("api_route"));
+    assert_eq!(proposal.changes[0].to, "rust");
+    // Nothing was created: both names were already there.
+    assert!(applied.created.is_empty(), "{:?}", applied.created);
+
+    assert_eq!(
+        f.type_through_search("src/main.rs").as_deref(),
+        Some("rust"),
+        "the retype has to be visible to the reader the sweep diffs"
+    );
+    // The `right` id specifically, not merely a different one. An
+    // UPDATE that pointed at a dangling id would make the file vanish
+    // from `search files` and the assertion above would read as a
+    // missing row rather than as a wrong type.
+    assert_eq!(
+        f.type_row("rust").map(|r| r.0),
+        Some("backend".to_string()),
+        "the resolve arm must not have rewritten the row it resolved"
+    );
+    assert_ne!(wrong, right);
+}
+
+/// The create arm writes the row Python writes, measured literal for
+/// literal.
+///
+/// This is the arm the whole schema change exists for and the arm the
+/// sweep structurally cannot reach: on the live database exactly one
+/// classifier name (`kubernetes`, entry 112) has no `file_types` row,
+/// and **zero of the 2,798 live paths classify as it**. So the only way
+/// to observe it is to build the situation, which this does.
+///
+/// The three values asserted are the three columns the subset grew for:
+/// Python's `INSERT OR IGNORE INTO file_types (type_name, category,
+/// description) VALUES (?, 'uncategorized', 'Auto-registered by file
+/// retype')` plus a `created_at` Python takes from
+/// `DEFAULT (datetime('now'))` and this takes from the injected clock.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_create_arm_registers_the_type_python_does() {
+    let mut f = fixture!("wp-retype-create");
+    let wrong = f.file_type("api_route", "backend");
+    f.recorded("deploy/app-k8s.yaml", wrong);
+    // Tracked for cleanup *before* the write, because the fixture is
+    // responsible for a row it is about to cause to exist and a panic
+    // between here and the end would otherwise leak it.
+    f.types.push("kubernetes".to_string());
+
+    let (proposal, applied) = f.retype("2026-11-19 12:00:00");
+    assert_eq!(applied.written, 1);
+    assert_eq!(proposal.changes[0].to, "kubernetes");
+    assert_eq!(
+        applied.created,
+        vec![("kubernetes".to_string(), applied.created[0].1)],
+        "the one name the live `file_types` does not hold"
+    );
+
+    assert_eq!(
+        f.type_row("kubernetes"),
+        Some((
+            templedb_db::AUTO_CATEGORY.to_string(),
+            Some(templedb_db::AUTO_DESCRIPTION.to_string()),
+            "2026-11-19 12:00:00".to_string(),
+        )),
+        "Python's two literals, plus the clock where Python has a DEFAULT"
+    );
+    // The row is reachable by the reader too, which is what makes the
+    // insert useful rather than merely present: a `file_types` row the
+    // view cannot join is a file that disappeared from `search files`.
+    assert_eq!(
+        f.type_through_search("deploy/app-k8s.yaml").as_deref(),
+        Some("kubernetes")
+    );
+    // And the id came from the identity added for this step, not from
+    // the fixture: above `api_route`'s `MAX(id) + 1000`.
+    assert!(applied.created[0].1 > 0);
+}
+
+/// A second apply writes nothing and says so, which is Python's
+/// docstring claim measured rather than quoted.
+///
+/// "Only rows whose current type differs from what the classifier says
+/// are touched, so running it twice is a no-op." Measured on a copy of
+/// the live database 2026-11-19: the second `--apply` printed
+/// `Nothing to re-type (2423 active file(s) checked).` and exited 0.
+///
+/// It is also what makes the one-transaction divergence defensible —
+/// see `retype.rs`. A half-finished retype is finished by re-running,
+/// where a half-finished commit is a state the database should not hold.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_second_apply_is_a_noop() {
+    let mut f = fixture!("wp-retype-twice");
+    let wrong = f.file_type("api_route", "backend");
+    f.file_type("rust", "backend");
+    f.recorded("src/lib.rs", wrong);
+
+    let (_, first) = f.retype("2026-11-19 12:00:00");
+    assert_eq!(first.written, 1);
+
+    // A different instant, so a write would be visible as a moved
+    // timestamp rather than only as a count.
+    let (proposal, second) = f.retype("2026-11-20 12:00:00");
+    assert_eq!(second.written, 0);
+    assert!(proposal.changes.is_empty());
+    // One row still checked: the denominator is rows considered, which
+    // is the arithmetic that makes `--from-type x` print `N of N`.
+    assert_eq!(proposal.checked, 1);
+    assert!(second.created.is_empty());
+    assert_eq!(
+        f.type_row("rust").map(|r| r.2),
+        Some(STAGE_INSTANT.to_string()),
+        "a no-op apply must not re-stamp the type it resolved"
+    );
+}
+
+/// One `file_types` row per name, however many paths move to it.
+///
+/// Python's `type_ids` cache, and the thing it buys is not round trips:
+/// without it the second path's `SELECT` would still find the row the
+/// first path's `INSERT` created, so the *effect* is the same. What the
+/// cache makes impossible is a second `INSERT` attempt, which under
+/// `ON CONFLICT (type_name) DO NOTHING` would return no row and send
+/// this port down the concurrent-insert branch for no reason.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn one_created_type_serves_every_path_that_wants_it() {
+    let mut f = fixture!("wp-retype-cache");
+    let wrong = f.file_type("api_route", "backend");
+    f.recorded("a/app-k8s.yaml", wrong);
+    f.recorded("b/other-k8s.yml", wrong);
+    f.recorded("c/third-k8s.yaml", wrong);
+    f.types.push("kubernetes".to_string());
+
+    let (proposal, applied) = f.retype("2026-11-19 12:00:00");
+    assert_eq!(proposal.checked, 3);
+    assert_eq!(applied.written, 3);
+    assert_eq!(
+        applied.created.len(),
+        1,
+        "three paths, one type: {:?}",
+        applied.created
+    );
+    // `k8s.yml` as well as `k8s.yaml` — the pattern is `k8s\.ya?ml$`,
+    // and a transcription that dropped the `?` would move two of these
+    // three and report the third as unresolved `text_file`.
+    for path in ["a/app-k8s.yaml", "b/other-k8s.yml", "c/third-k8s.yaml"] {
+        assert_eq!(
+            f.type_through_search(path).as_deref(),
+            Some("kubernetes"),
+            "{path}"
+        );
+    }
+    assert_eq!(proposal.unresolved, 0);
+}
+
+/// The proposal is read from the database being written, so the report
+/// and the writes cannot disagree.
+///
+/// The property `propose_in_tx` exists for. Driven by moving a row
+/// *out* of the write target's view between two applies: the row is
+/// soft-deleted, and the next apply must neither list it nor touch it,
+/// because `pf.status = 'active'` is evaluated inside the same
+/// transaction that does the UPDATEs.
+///
+/// A port that proposed from the read handle would have answered from a
+/// database where the row was still active — which is not a hypothetical
+/// about this test but the normal case for the CLI, whose reader is the
+/// parity mirror and whose writer is the scratch.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_proposal_comes_from_the_database_being_written() {
+    let mut f = fixture!("wp-retype-same-db");
+    let wrong = f.file_type("api_route", "backend");
+    f.file_type("rust", "backend");
+    let id = f.recorded("src/gone.rs", wrong);
+
+    {
+        let mut tx = f.writer.transaction().unwrap();
+        tx.execute(
+            "UPDATE project_files SET status = 'deleted' WHERE id = $1",
+            &[&id],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let (proposal, applied) = f.retype("2026-11-19 12:00:00");
+    assert_eq!(
+        proposal.checked, 0,
+        "the status filter runs in the write tx"
+    );
+    assert_eq!(applied.written, 0);
+    // Still recorded as the wrong type, which is the point: a
+    // soft-deleted row is outside this command on both sides, and
+    // `file set`'s un-delete would bring it back still wrong.
+    let mut tx = f.writer.transaction().unwrap();
+    let row = tx
+        .query_one(
+            "SELECT file_type_id FROM project_files WHERE id = $1",
+            &[&id],
+        )
+        .unwrap();
+    let still: i64 = row.get(0);
+    tx.commit().unwrap();
+    assert_eq!(still, wrong);
+}
+
+/// `updated_at` is not moved, and the test says so rather than the
+/// column being absent from everything.
+///
+/// Python's statement names it and this port's does not, which is the
+/// *Known gaps* entry this step was supposed to be the reason to close
+/// and did not. There is nothing to assert about the column — the
+/// subset does not carry it — so what this pins is the statement: the
+/// UPDATE names exactly one column, so the divergence is a property of
+/// the SQL rather than of the schema, and it will still be a divergence
+/// on the day the column arrives.
+///
+/// Asserted by elimination, which is the only way available: every
+/// column `project_files` carries here is unchanged except
+/// `file_type_id`.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_update_touches_one_column_and_pythons_touches_two() {
+    let mut f = fixture!("wp-retype-one-column");
+    let wrong = f.file_type("api_route", "backend");
+    f.file_type("rust", "backend");
+    let id = f.recorded("src/one.rs", wrong);
+    {
+        // Values on the two nullable columns the subset carries, so
+        // "unchanged" is a claim about data rather than about NULLs.
+        let mut tx = f.writer.transaction().unwrap();
+        tx.execute(
+            "UPDATE project_files SET lines_of_code = 42, edit_mode = 'hot-reload'
+              WHERE id = $1",
+            &[&id],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let (_, applied) = f.retype("2026-11-19 12:00:00");
+    assert_eq!(applied.written, 1);
+
+    let mut tx = f.writer.transaction().unwrap();
+    let row = tx
+        .query_one(
+            "SELECT project_id, file_path, status, lines_of_code, edit_mode
+               FROM project_files WHERE id = $1",
+            &[&id],
+        )
+        .unwrap();
+    let got: (i64, String, Option<String>, Option<i64>, Option<String>) =
+        (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
+    tx.commit().unwrap();
+    assert_eq!(
+        got,
+        (
+            f.project_id,
+            "src/one.rs".to_string(),
+            Some("active".to_string()),
+            Some(42),
+            Some("hot-reload".to_string()),
+        ),
+        "the UPDATE names `file_type_id` and nothing else"
+    );
+}
+
+// ---------------------------------------------------------------------
+// `templedb commit <slug> <dir>`'s commit row, which is step 49's half
+// of the transaction step 48 stopped above.
+//
+// Verified by cross-read, like everything else in this file, with one
+// difference worth stating: `vcs_session_heads` has no reader in either
+// implementation outside the block that writes it, so these tests
+// select its columns themselves rather than going through a ported
+// reader. There is no third party to ask.
+//
+// Every one of them pins the clock, and two of them pin two different
+// instants in one test — the `updated_at` a second commit writes is one
+// of the four values the advance arm is responsible for, and a single
+// frozen instant would make it indistinguishable from the seed's.
+// ---------------------------------------------------------------------
+
+/// A session's first commit on an empty branch: a root, with the head
+/// advanced and the private head seeded.
+///
+/// Four claims, and the last was a bug reproduction until upstream
+/// fixed the bug on 2026-12-14:
+///
+/// - no `vcs_commit_parents` row, because there was no head to parent
+///   from. Python's comment records that omitting the *read* is what
+///   made 541 of templedb's 554 commits unreachable from any branch
+///   head; this asserts the absence is the branch being empty and not
+///   the read being missing, which the next test is the other half of.
+/// - `vcs_branches.head_commit_id` is the new commit, written by
+///   `advance_branch_head` where the live trigger would have fired.
+/// - `vcs_commits.session_id` carries the session: migration 107's tag.
+/// - `base_commit_id` is **NULL**, which is what the live schema
+///   documents for a session that forked from an empty branch and what
+///   `parent_commit_id` is here. It was the commit just written until
+///   step 72 followed upstream; see `treecommit.rs`. This is the one
+///   assertion in this file that asserts a value no live row holds —
+///   0 of 116 on 2026-12-14, of which 115 were written by the old seed
+///   and one by the fixed one, from a branch that was not empty.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_first_commit_on_an_empty_branch_seeds_a_null_base() {
+    let mut f = fixture!("wp-tree-first");
+    let branch = f.branch("main");
+    let (sid, session) = f.session();
+    assert_eq!(f.head(branch), None, "the branch starts empty");
+
+    let row = f
+        .tree_commit("first", Some(session), "2026-11-26 12:00:00")
+        .unwrap();
+
+    assert_eq!(row.branch.id, branch);
+    assert_eq!(row.branch.name, "main");
+    assert!(!row.branch.created, "the fixture made the branch");
+    assert_eq!(row.branch.previous_head, None);
+    assert_eq!(row.parent_commit_id, None);
+    assert_eq!(f.parents(row.commit_id), Vec::new());
+    assert_eq!(f.head(branch), Some(row.commit_id));
+    assert_eq!(f.commit_session(row.commit_id), Some(sid));
+
+    let head = f.session_head(sid, branch).expect("the seed arm ran");
+    assert_eq!(
+        head,
+        (
+            row.session_head.as_ref().unwrap().id,
+            row.commit_id,
+            None,
+            "2026-11-26 12:00:00".to_string(),
+        ),
+        "base_commit_id is NULL — the branch was empty, so `parent_commit_id` is, \
+         and since 2026-12-14 that is what the base is assigned from"
+    );
+    assert!(row.session_head.as_ref().unwrap().seeded);
+}
+
+/// A second commit by the same session advances the private head and
+/// leaves the base alone.
+///
+/// This is the shape 28 of the 115 live rows are in — `base < head` —
+/// and it used to be the shape that made the row un-publishable:
+/// Python's `publish_session_head` compare-and-swapped
+/// `vcs_branches.head_commit_id IS base_commit_id`, and after this test
+/// the shared head is the session's *second* commit while the base
+/// names its fork point, so the session was told to reconcile against
+/// its own work. Upstream widened that CAS on 2026-12-14 to accept the
+/// session's own tip as well, in the same revision as the base fix —
+/// its comment says the two have to land together — so this state is
+/// publishable now. The port writes the same rows either way: it has no
+/// `publish`, and the assertions below are about the rows and not about
+/// the verdict.
+///
+/// **An earlier session commits first here, and that is the fix's
+/// doing.** Until 2026-12-14 this test opened on an empty branch and
+/// still reached `base < head`, because the seed wrote the session's
+/// own first commit. With the base assigned from `parent_commit_id`,
+/// an empty branch seeds NULL and a second commit leaves NULL — which
+/// the previous test already asserts. So reaching the `base < head`
+/// shape now *requires* something on the branch beforehand, and the
+/// requirement is worth the extra session: with a non-NULL base, "the
+/// advance arm leaves the column alone" is an observation rather than
+/// a pair of NULLs that an unconditional `SET base = NULL` would also
+/// satisfy.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_second_commit_advances_the_private_head_and_pins_the_base() {
+    let mut f = fixture!("wp-tree-advance");
+    let branch = f.branch("main");
+    let (_, earlier) = f.session();
+    let (sid, session) = f.session();
+
+    let fork_point = f
+        .tree_commit("earlier", Some(earlier), "2026-11-26 11:00:00")
+        .unwrap();
+    let first = f
+        .tree_commit("first", Some(session), "2026-11-26 12:00:00")
+        .unwrap();
+    let second = f
+        .tree_commit("second", Some(session), "2026-11-26 13:00:00")
+        .unwrap();
+
+    // The parent edge this time, which is the half the empty-branch
+    // test could not show.
+    assert_eq!(second.parent_commit_id, Some(first.commit_id));
+    assert_eq!(f.parents(second.commit_id), vec![first.commit_id]);
+    assert_eq!(f.head(branch), Some(second.commit_id));
+
+    // One row, not two: `UNIQUE (session_id, branch_id)` is why the
+    // advance arm needs no tie-break.
+    let sh = second.session_head.as_ref().unwrap();
+    assert!(!sh.seeded, "the second commit takes the UPDATE arm");
+    assert_eq!(sh.id, first.session_head.as_ref().unwrap().id);
+    assert_eq!(
+        f.session_head(sid, branch),
+        Some((
+            sh.id,
+            second.commit_id,
+            Some(fork_point.commit_id),
+            "2026-11-26 13:00:00".to_string(),
+        )),
+        "head moves, base stays at the fork point — not at this session's own first \
+         commit, which is what it named before 2026-12-14 — and updated_at is the \
+         second clock"
+    );
+    assert_ne!(
+        sh.base_commit_id,
+        Some(first.commit_id),
+        "the base is the fork point and not the session's own first commit, which \
+         is the whole of the difference this step followed"
+    );
+
+    // The shared head and the recorded base disagree, which is the
+    // case upstream's widened CAS needs its second alternative for.
+    assert_ne!(f.head(branch), sh.base_commit_id);
+    assert_eq!(
+        f.head(branch),
+        Some(sh.head_commit_id),
+        "and the shared head is this session's own tip, which is that alternative"
+    );
+}
+
+/// A second *session* records the commit it actually forked from.
+///
+/// This was the sharpest form of the bug, because here the correct
+/// answer is a real commit rather than NULL: session B opens with the
+/// branch pointing at A's commit, commits once, and the row it seeded
+/// used to name B's own commit. Measured against CPython on a generated
+/// SQLite database in `tests/tree_parity.rs`, which produced exactly
+/// that — base 2 where the fork point was 1 — and which is also where
+/// the fix was caught. Now both halves of `commit()` name A's commit,
+/// and this test is the Postgres-side half of asserting they agree.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_second_session_records_the_commit_it_forked_from() {
+    let mut f = fixture!("wp-tree-fork");
+    let branch = f.branch("main");
+    let (sid_a, a) = f.session();
+    let (sid_b, b) = f.session();
+
+    let first = f
+        .tree_commit("from A", Some(a), "2026-11-26 12:00:00")
+        .unwrap();
+    let second = f
+        .tree_commit("from B", Some(b), "2026-11-26 13:00:00")
+        .unwrap();
+
+    // B forked from A's commit: that is what the parent edge says.
+    assert_eq!(second.parent_commit_id, Some(first.commit_id));
+
+    // And that is what the base says too, which is the whole of the
+    // 2026-12-14 fix: one quantity, read once, written twice.
+    let sh = second.session_head.as_ref().unwrap();
+    assert!(sh.seeded);
+    assert_eq!(sh.base_commit_id, Some(first.commit_id));
+    assert_eq!(
+        sh.base_commit_id,
+        second.parent_commit_id,
+        "the base and the parent edge are the same read; before the fix the base \
+         named B's own commit {:?} and the edge named A's",
+        Some(second.commit_id)
+    );
+
+    // Two independent rows, one per session.
+    assert_eq!(
+        f.session_head(sid_a, branch).map(|r| r.1),
+        Some(first.commit_id)
+    );
+    assert_eq!(
+        f.session_head(sid_b, branch).map(|r| r.1),
+        Some(second.commit_id)
+    );
+}
+
+/// A project with no branch gets `main`, created as the default.
+///
+/// The bootstrap arm, which 7 of the 26 live projects are one commit
+/// away from reaching. Two things are asserted beyond the row
+/// appearing: that the new branch is marked default — `is_default = 1
+/// if branch_name == 'main' else 0` upstream, and the caller only ever
+/// passes `'main'` — and that this commit is a root, because a branch
+/// that did not exist a statement ago cannot have a head.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_project_with_no_branch_bootstraps_main_as_the_default() {
+    let mut f = fixture!("wp-tree-bootstrap");
+    let (sid, session) = f.session();
+    assert_eq!(f.branch_rows(), Vec::new(), "no branch to start with");
+
+    let row = f
+        .tree_commit("bootstrap", Some(session), "2026-11-26 12:00:00")
+        .unwrap();
+
+    assert!(row.branch.created);
+    assert_eq!(row.branch.name, "main");
+    assert_eq!(row.parent_commit_id, None);
+    assert_eq!(
+        f.branch_rows(),
+        vec![(row.branch.id, "main".to_string(), Some(1_i32))],
+        "one branch, named main, marked default"
+    );
+    assert_eq!(f.head(row.branch.id), Some(row.commit_id));
+    assert_eq!(
+        f.session_head(sid, row.branch.id).map(|r| r.1),
+        Some(row.commit_id)
+    );
+}
+
+/// With no session, the commit lands already published and writes no
+/// private head.
+///
+/// `_resolve_session_id` catches every exception and returns `None`,
+/// which is why this is a reachable state rather than a caller's
+/// mistake — and `session_id IS NULL` means published, which is what
+/// 1,745 of the 1,913 live commits hold. Both halves are asserted: the
+/// column stays NULL *and* the table gains nothing, because a head row
+/// with no session would be the worse of the two failures.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_commit_with_no_session_writes_no_private_head() {
+    let mut f = fixture!("wp-tree-nosession");
+    let branch = f.branch("main");
+
+    let row = f
+        .tree_commit("published", None, "2026-11-26 12:00:00")
+        .unwrap();
+
+    assert!(row.session_head.is_none());
+    assert_eq!(f.commit_session(row.commit_id), None);
+    assert_eq!(f.head(branch), Some(row.commit_id));
+
+    let mut tx = f.writer.transaction().unwrap();
+    let n: i64 = tx
+        .query_one(
+            "SELECT COUNT(*) FROM vcs_session_heads WHERE branch_id = $1",
+            &[&branch],
+        )
+        .unwrap()
+        .get(0);
+    tx.commit().unwrap();
+    assert_eq!(n, 0, "no session, no row");
+}
+
+/// The commit is visible to `vcs log` and the head advance is visible
+/// to `vcs branch`, which is the cross-read this half can actually do.
+///
+/// The point of going through the readers rather than selecting
+/// `vcs_commits` is the one the file header makes: the port writes and
+/// the already-trusted read layer reads it back. `Visibility::Published`
+/// would hide a session-owned commit, so this one takes no session —
+/// the same choice `commit_staged`'s tests make and for the same
+/// reason.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_commit_row_is_what_vcs_log_and_vcs_branch_read_back() {
+    let mut f = fixture!("wp-tree-crossread");
+    let branch = f.branch("main");
+
+    let row = f
+        .tree_commit("a readable message", None, "2026-11-26 12:00:00")
+        .unwrap();
+
+    let log = f.log();
+    assert_eq!(log.len(), 1, "{log:#?}");
+    assert_eq!(log[0].commit_hash, row.hash);
+    assert_eq!(log[0].commit_message, "a readable message");
+    assert_eq!(log[0].author, "write-parity");
+    assert_eq!(log[0].commit_timestamp, "2026-11-26 12:00:00");
+    assert_eq!(log[0].session_id, None, "no session means published");
+    assert_eq!(log[0].branch_name, "main");
+
+    let url = scratch_url().unwrap();
+    let store = templedb_db::PgStore::connect(&url).unwrap();
+    let branches = templedb_db::branches(&store, f.project_id).unwrap();
+    let main = branches
+        .iter()
+        .find(|b| b.branch_name == "main")
+        .expect("the branch reads back");
+    assert_eq!(
+        main.last_message.as_deref(),
+        Some("a readable message"),
+        "`vcs branch` resolves the head this commit advanced"
+    );
+    assert_eq!(main.commit_count, 1);
+    let _ = branch;
+}
+
+/// `json.dumps(["a", "b", "c"])`, which is what `--tags "a, b ,c"`
+/// renders to. A const rather than a literal at the use site so the
+/// `", "` separator -- the detail `serde_json` would get wrong -- is
+/// declared once and visible.
+const TAGS_ABC: &str = "[\"a\", \"b\", \"c\"]";
+
+// ---------------------------------------------------------------------
+// Step 50's metadata block, verified by cross-read like the rest of this
+// file — with the same caveat the session-head tests carry, for the same
+// reason: `vcs_commit_metadata` has no reader in either implementation,
+// so these select their own columns rather than going through a ported
+// reader. There is no third party to ask.
+//
+// What these add over the `tree_parity` arm is the *engine*. The oracle
+// asks whether the rule is still upstream's; these ask whether Postgres
+// stores what the rule decided — and in particular whether a column the
+// INSERT does not name comes back NULL, which is the claim the whole
+// twelve-column subset rests on and which SQLite's `DEFAULT 0` hides.
+// ---------------------------------------------------------------------
+
+/// A commit with no metadata flags writes three content columns, and
+/// the other six come back NULL.
+///
+/// This is the shape **654 of the 655 live rows** have, and it is the
+/// only shape `templedb commit` can produce: the top-level alias
+/// declares none of the ten flags, so the auto-detect is all that runs.
+///
+/// The sharp assertion is `is_breaking` and `ai_assisted` coming back
+/// `Some(0)` rather than `None`. The mirrored subset gives neither
+/// column a DEFAULT, so a `None` would mean the INSERT omitted it —
+/// which is what a reading of `create_commit_metadata` that missed the
+/// `False`-not-`None` defaults would produce. The live `DEFAULT 0` is
+/// dead on both sides and this is where that is observable.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_commit_with_no_flags_still_writes_three_metadata_columns() {
+    let mut f = fixture!("wp-meta-default");
+    f.branch("main");
+    let row = f
+        .tree_commit("no flags", None, "2026-11-26 12:00:00")
+        .unwrap();
+
+    let (id, decided) = f
+        .tree_commit_metadata(
+            row.commit_id,
+            &templedb_db::MetadataOptions::default(),
+            1,
+            "2026-11-26 12:00:00",
+        )
+        .unwrap();
+    assert!(id > 0, "the identity column handed out an id");
+    assert_eq!(decided.impact_level, "low");
+
+    let got = f.metadata_row(row.commit_id).expect("the row was written");
+    assert_eq!(
+        got,
+        (
+            None,                    // intent
+            None,                    // change_type
+            None,                    // scope
+            Some(0),                 // is_breaking -- NAMED, not defaulted
+            Some("low".to_string()), // impact_level
+            Some(0),                 // ai_assisted -- NAMED, not defaulted
+            None,                    // ai_tool
+            None,                    // confidence_level
+            None,                    // tags
+            "2026-11-26 12:00:00".to_string(),
+        ),
+        "the alias writes is_breaking, impact_level and ai_assisted and nothing else"
+    );
+}
+
+/// Every flag at once, which only `templedb project commit` can say.
+///
+/// Nine columns, including the `--impact critical` the auto-detect never
+/// produces and the `tags` array `json.dumps` rendered. The count passed
+/// here would have banded to `high`, so the assertion that it is
+/// `critical` is also the assertion that the flag wins.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn every_metadata_flag_reaches_its_column() {
+    let mut f = fixture!("wp-meta-every");
+    f.branch("main");
+    let row = f
+        .tree_commit("every flag", None, "2026-11-26 12:00:00")
+        .unwrap();
+
+    f.tree_commit_metadata(
+        row.commit_id,
+        &templedb_db::MetadataOptions {
+            intent: Some("why this happened"),
+            change_type: Some("feature"),
+            scope: Some("api"),
+            breaking: true,
+            impact: Some("critical"),
+            ai_assisted: true,
+            ai_tool: Some("Claude"),
+            confidence: Some("high"),
+            tags: Some("a, b ,c"),
+        },
+        // A count that would have banded to `high` on its own.
+        500,
+        "2026-11-26 13:00:00",
+    )
+    .unwrap();
+
+    let got = f.metadata_row(row.commit_id).expect("the row was written");
+    assert_eq!(
+        got,
+        (
+            Some("why this happened".to_string()),
+            Some("feature".to_string()),
+            Some("api".to_string()),
+            Some(1),
+            Some("critical".to_string()),
+            Some(1),
+            Some("Claude".to_string()),
+            Some("high".to_string()),
+            Some(TAGS_ABC.to_string()),
+            "2026-11-26 13:00:00".to_string(),
+        ),
+        "--impact beats the band, and the clock is the injected one"
+    );
+}
+
+/// `--ai-tool` without `--ai-assisted` reaches the database as nothing.
+///
+/// Upstream reads `ai_tool` inside the `if args.ai_assisted` block.
+/// Asserted here through the engine as well as in the unit tests,
+/// because the thing being claimed is that the column is not named — and
+/// a column that is not named is only distinguishable from one named
+/// NULL by what the schema would have defaulted it to.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_ai_tool_column_stays_null_without_the_ai_assisted_flag() {
+    let mut f = fixture!("wp-meta-aitool");
+    f.branch("main");
+    let row = f
+        .tree_commit("tool alone", None, "2026-11-26 12:00:00")
+        .unwrap();
+
+    f.tree_commit_metadata(
+        row.commit_id,
+        &templedb_db::MetadataOptions {
+            ai_tool: Some("Claude"),
+            ..templedb_db::MetadataOptions::default()
+        },
+        1,
+        "2026-11-26 12:00:00",
+    )
+    .unwrap();
+
+    let got = f.metadata_row(row.commit_id).expect("the row was written");
+    assert_eq!(got.5, Some(0), "ai_assisted is named and false");
+    assert_eq!(got.6, None, "ai_tool was dropped by upstream's nesting");
+}
+
+/// An empty tag array and an absent one are different rows.
+///
+/// `--tags ","` is a truthy string whose every part strips to nothing,
+/// so `json.dumps([])` writes `[]`. `--tags ""` is falsy, so the column
+/// is never named. The two look alike in a summary and are distinct in
+/// the table, which is why both are pinned here rather than only the
+/// interesting one.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn an_empty_tag_array_is_not_an_absent_one() {
+    let mut f = fixture!("wp-meta-tags");
+    f.branch("main");
+
+    let empty_array = f
+        .tree_commit("empty array", None, "2026-11-26 12:00:00")
+        .unwrap();
+    f.tree_commit_metadata(
+        empty_array.commit_id,
+        &templedb_db::MetadataOptions {
+            tags: Some(","),
+            ..templedb_db::MetadataOptions::default()
+        },
+        1,
+        "2026-11-26 12:00:00",
+    )
+    .unwrap();
+    assert_eq!(
+        f.metadata_row(empty_array.commit_id).unwrap().8,
+        Some("[]".to_string()),
+        "a truthy string that strips to nothing is an empty array"
+    );
+
+    let absent = f
+        .tree_commit("absent", None, "2026-11-26 12:01:00")
+        .unwrap();
+    f.tree_commit_metadata(
+        absent.commit_id,
+        &templedb_db::MetadataOptions {
+            tags: Some(""),
+            ..templedb_db::MetadataOptions::default()
+        },
+        1,
+        "2026-11-26 12:01:00",
+    )
+    .unwrap();
+    assert_eq!(
+        f.metadata_row(absent.commit_id).unwrap().8,
+        None,
+        "a falsy string never names the column"
+    );
+}
+
+/// One metadata row per commit: the second write is refused.
+///
+/// `commit_id` is UNIQUE in the live schema and the subset reproduces
+/// it. Nothing in `commit()` can reach this — the commit id is minted
+/// in the same transaction — so what the test pins is that the
+/// constraint is carried, which matters because it is the only thing
+/// standing between a re-run and two metadata rows disagreeing about
+/// one commit.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_commit_cannot_have_two_metadata_rows() {
+    let mut f = fixture!("wp-meta-unique");
+    f.branch("main");
+    let row = f.tree_commit("once", None, "2026-11-26 12:00:00").unwrap();
+
+    f.tree_commit_metadata(
+        row.commit_id,
+        &templedb_db::MetadataOptions::default(),
+        1,
+        "2026-11-26 12:00:00",
+    )
+    .unwrap();
+    let second = f.tree_commit_metadata(
+        row.commit_id,
+        &templedb_db::MetadataOptions::default(),
+        1,
+        "2026-11-26 12:00:00",
+    );
+    assert!(
+        second.is_err(),
+        "the UNIQUE on commit_id refused the second row"
+    );
+
+    // And the first row is still the only one, which is the half a
+    // refusal alone does not show.
+    let mut tx = f.writer.transaction().unwrap();
+    let n: i64 = tx
+        .query_one(
+            "SELECT COUNT(*) FROM vcs_commit_metadata WHERE commit_id = $1",
+            &[&row.commit_id],
+        )
+        .unwrap()
+        .get(0);
+    tx.commit().unwrap();
+    assert_eq!(n, 1);
+}
+
+// ---------------------------------------------------------------------
+// Step 52 — the three per-file writers of `templedb commit <slug> <dir>`
+// ---------------------------------------------------------------------
+
+/// The instant the step-52 commits land at.
+const FILES_INSTANT: &str = "2026-11-28 09:00:00";
+
+impl Fixture {
+    /// `write_file_changes` on its own transaction.
+    ///
+    /// Takes a [`templedb_db::Changes`] built by hand rather than one
+    /// from `scan_changes`, which is deliberate and is the property
+    /// that makes these tests cheap: the block under test reads no
+    /// tree, so a scan is an input to it and not a part of it. The
+    /// scan's own agreement with Python is `tree_parity.rs`'s business
+    /// and is already measured there over every tree TempleDB owns.
+    fn tree_commit_files(
+        &mut self,
+        commit_id: i64,
+        changes: &templedb_db::Changes,
+    ) -> anyhow::Result<templedb_db::FilesWritten> {
+        let clock = Clock::at(FILES_INSTANT).unwrap();
+        let project_id = self.project_id;
+        let mut tx = self.writer.transaction()?;
+        let outcome =
+            templedb_db::write_file_changes(&mut tx, &clock, project_id, commit_id, changes);
+        match outcome {
+            Ok(o) => {
+                tx.commit()?;
+                // Every type the create arm minted, handed to the
+                // fixture's cleanup. `file_types` is scoped to nothing
+                // — not to a project, not to a session — so a leaked
+                // row is visible to the next run of every other test in
+                // this file, and it also flips some *other* test's
+                // create arm into its resolve arm silently. Found the
+                // hard way: against a freshly re-schema'd scratch
+                // database `file_types` is empty, so the very first
+                // commit test minted `rust` and four unrelated tests
+                // then failed on `file_types_type_name_key`.
+                self.types.extend(o.file_types_registered.iter().cloned());
+                Ok(o)
+            }
+            Err(e) => {
+                drop(tx);
+                Err(e)
+            }
+        }
+    }
+
+    /// The four `project_files` columns this step writes, by path —
+    /// including a tombstoned row, which is what the reactivation test
+    /// needs and what `read_back` deliberately cannot see.
+    #[allow(clippy::type_complexity)]
+    fn file_row(
+        &mut self,
+        path: &str,
+    ) -> Option<(
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    )> {
+        let project_id = self.project_id;
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_opt(
+                "SELECT id, status, file_name, component_name, file_type_id
+                   FROM project_files
+                  WHERE project_id = $1 AND file_path = $2",
+                &[&project_id, &path],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+    }
+
+    /// The `file_contents` row for a file: hash, size, lines, version
+    /// and `updated_at`.
+    ///
+    /// Distinct from [`Fixture::content_row`] two thousand lines up,
+    /// which omits the hash and the timestamp — the two columns this
+    /// step's writers are the first to supply from the injected clock.
+    #[allow(clippy::type_complexity)]
+    fn committed_content(
+        &mut self,
+        file_id: i64,
+    ) -> Option<(String, i64, Option<i64>, Option<i64>, String)> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_opt(
+                "SELECT content_hash, file_size_bytes, line_count, version, updated_at
+                   FROM file_contents WHERE file_id = $1 AND is_current = 1",
+                &[&file_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+    }
+
+    /// The `vcs_file_states` row for one (commit, file), at the six
+    /// columns the two upserts write between them.
+    ///
+    /// `old_content_hash` is here because it is the one column of the
+    /// seven that only `record_file_change`'s statement writes — see
+    /// that function's comment for why a port that folded the two
+    /// statements together would drop it with nothing noticing.
+    #[allow(clippy::type_complexity)]
+    fn file_state(
+        &mut self,
+        commit_id: i64,
+        file_id: i64,
+    ) -> Option<(
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+    )> {
+        let mut tx = self.writer.transaction().unwrap();
+        let row = tx
+            .query_opt(
+                "SELECT file_path, change_type, content_hash, old_content_hash,
+                        file_size, line_count
+                   FROM vcs_file_states WHERE commit_id = $1 AND file_id = $2",
+                &[&commit_id, &file_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)))
+    }
+
+    /// `(state, staged_by_session_id)` for every `vcs_working_state`
+    /// row naming a file, newest branch first.
+    fn working_rows(&mut self, file_id: i64) -> Vec<(String, Option<i64>, Option<String>)> {
+        let mut tx = self.writer.transaction().unwrap();
+        let rows = tx
+            .query(
+                "SELECT state, staged_by_session_id, content_hash
+                   FROM vcs_working_state WHERE file_id = $1
+                  ORDER BY branch_id, id",
+                &[&file_id],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        rows.into_iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect()
+    }
+
+    /// Tombstone a path the way `_commit_deleted_file` does, so the
+    /// reactivation arm has something to find.
+    ///
+    /// Hand-written rather than driven through `write_file_changes`
+    /// itself, because a test whose setup is the code under test
+    /// cannot distinguish "the arm works" from "the arm and its
+    /// inverse are consistently wrong".
+    fn tombstone(&mut self, file_id: i64) {
+        let mut tx = self.writer.transaction().unwrap();
+        tx.execute(
+            "UPDATE project_files SET status = 'deleted' WHERE id = $1",
+            &[&file_id],
+        )
+        .unwrap();
+        tx.execute("DELETE FROM file_contents WHERE file_id = $1", &[&file_id])
+            .unwrap();
+        tx.commit().unwrap();
+    }
+}
+
+/// A text [`templedb_db::ScanChange`], hashed and counted the way
+/// `ContentStore.read_file_content` would.
+fn text_change(
+    kind: templedb_db::ChangeKind,
+    path: &str,
+    text: &str,
+    file_id: Option<i64>,
+    old_hash: Option<&str>,
+) -> templedb_db::ScanChange {
+    let content = templedb_db::FileContent {
+        body: templedb_db::Body::Text {
+            text: text.to_string(),
+            line_count: templedb_db::count_lines(text),
+        },
+        file_size: text.len() as u64,
+        hash_sha256: sha256_hex(text.as_bytes()),
+    };
+    templedb_db::ScanChange {
+        kind,
+        file_path: path.to_string(),
+        file_id,
+        old_hash: old_hash.map(str::to_string),
+        content: Some(content),
+    }
+}
+
+/// The deletion shape: no content, an `old_hash`, a resolved `file_id`.
+fn deleted_change(path: &str, file_id: i64, old_hash: Option<&str>) -> templedb_db::ScanChange {
+    templedb_db::ScanChange {
+        kind: templedb_db::ChangeKind::Deleted,
+        file_path: path.to_string(),
+        file_id: Some(file_id),
+        old_hash: old_hash.map(str::to_string),
+        content: None,
+    }
+}
+
+/// An otherwise-empty [`templedb_db::Changes`].
+fn changes_of(
+    added: Vec<templedb_db::ScanChange>,
+    modified: Vec<templedb_db::ScanChange>,
+    deleted: Vec<templedb_db::ScanChange>,
+) -> templedb_db::Changes {
+    templedb_db::Changes {
+        added,
+        modified,
+        deleted,
+        tracked_count: 0,
+        lost: Vec::new(),
+        skipped_unscanned: Vec::new(),
+        skipped_path_only: Vec::new(),
+        skipped_newer_than_tree: Vec::new(),
+        deleted_debris: Vec::new(),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// An addition lands all five tables, and `component_name` is the stem.
+///
+/// The one assertion here that is about this step rather than about
+/// SQL being accepted is `component_name`: `Path('src/thing.rs').stem`
+/// is `'thing'`, which is `pathlib_basename` composed with `path_stem`
+/// and is the pair whose rule CPython changed between 3.13 and 3.14.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn an_added_file_lands_the_row_the_blob_and_both_history_records() {
+    let mut f = fixture!("wp-tc-added");
+    // Seeded, so this test exercises `_get_file_type_id`'s **lookup**
+    // arm and its sibling below exercises the create arm. The scratch
+    // database's `file_types` is empty by design — `pg-scratch-schema`
+    // builds the shape and not the data, and `mirror` must never point
+    // at this database — so leaving it to chance would have silently
+    // tested the create arm twice. Found exactly that way.
+    let seeded_type = f.file_type(
+        templedb_db::classify_path("src/thing.rs").unwrap_or(templedb_db::GENERIC_TEXT_TYPE),
+        "source",
+    );
+    let row = f.tree_commit("add one", None, FILES_INSTANT).unwrap();
+    let change = text_change(
+        templedb_db::ChangeKind::Added,
+        "src/thing.rs",
+        "fn main() {}\n",
+        None,
+        None,
+    );
+    let hash = change.content.as_ref().unwrap().hash_sha256.clone();
+
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(vec![change], vec![], vec![]))
+        .unwrap();
+    assert_eq!(written.files_processed, 1);
+    assert_eq!(written.files.len(), 1);
+    assert_eq!(written.files[0].kind, templedb_db::ChangeKind::Added);
+    assert_eq!(written.files[0].content_hash.as_deref(), Some(&hash[..]));
+    // The classifier's answer was in the table, so the lookup arm ran
+    // and nothing was auto-registered.
+    assert!(
+        written.file_types_registered.is_empty(),
+        "the lookup arm ran: {:?}",
+        written.file_types_registered
+    );
+
+    let file_id = written.files[0].file_id;
+    let (id, status, file_name, component, type_id) = f.file_row("src/thing.rs").unwrap();
+    assert_eq!(id, file_id);
+    assert_eq!(status.as_deref(), Some("active"));
+    assert_eq!(file_name.as_deref(), Some("thing.rs"));
+    assert_eq!(component.as_deref(), Some("thing"));
+    assert_eq!(
+        type_id,
+        Some(seeded_type),
+        "the classifier resolved the seeded row rather than minting one"
+    );
+
+    // The blob, at `commit()`'s `content_type` and not `file set`'s.
+    let (ctype, text, blob, size) = f.blob(&hash).unwrap();
+    assert_eq!(ctype, "text");
+    assert_eq!(text.as_deref(), Some("fn main() {}\n"));
+    assert_eq!(blob, None);
+    assert_eq!(size, 13);
+
+    // The current content, at version 1 and the injected instant.
+    let (chash, csize, clines, cversion, cupdated) = f.committed_content(file_id).unwrap();
+    assert_eq!(chash, hash);
+    assert_eq!(csize, 13);
+    assert_eq!(clines, Some(1));
+    assert_eq!(cversion, Some(1));
+    assert_eq!(cupdated, FILES_INSTANT);
+
+    // One `vcs_file_states` row from two statements: the hash, size and
+    // line count are the second statement's, `old_content_hash` is the
+    // first's and is NULL because an addition replaces nothing.
+    let (vpath, vtype, vhash, vold, vsize, vlines) = f.file_state(row.commit_id, file_id).unwrap();
+    assert_eq!(vpath.as_deref(), Some("src/thing.rs"));
+    assert_eq!(vtype, "added");
+    assert_eq!(vhash.as_deref(), Some(&hash[..]));
+    assert_eq!(vold, None);
+    assert_eq!(vsize, Some(13));
+    assert_eq!(vlines, Some(1));
+
+    // And the content is visible to `file cat`'s own reader, which is
+    // what makes this a cross-read rather than a round-trip.
+    assert_eq!(
+        f.read_back("src/thing.rs").as_deref(),
+        Some("fn main() {}\n")
+    );
+}
+
+/// `component_name` is `Path(p).stem` over the **basename**, on the
+/// four shapes where that is not the obvious answer.
+///
+/// Three of the four are shapes CPython 3.14 answers differently from
+/// the 3.13.15 interpreter the installed `templedb` launcher `exec`s,
+/// which is why they are pinned here through the engine as well as in
+/// the unit tests: `a.` is `'a.'` on 3.13 and `'a'` on 3.14, and
+/// `..a` is `'.'` on 3.13 and `'..a'` on 3.14.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_component_name_is_cpython_3_13s_stem_of_the_basename() {
+    let mut f = fixture!("wp-tc-stem");
+    let row = f.tree_commit("stems", None, FILES_INSTANT).unwrap();
+    // (path, file_name, component_name) — the middle column is
+    // `pathlib_basename` and the last is `path_stem` of it.
+    let cases: [(&str, &str, &str); 5] = [
+        ("deep/dir/a.tar.gz", "a.tar.gz", "a.tar"),
+        ("dir/.gitignore", ".gitignore", ".gitignore"),
+        ("trailing.", "trailing.", "trailing."),
+        ("..leading", "..leading", "."),
+        ("plain", "plain", "plain"),
+    ];
+    let added: Vec<_> = cases
+        .iter()
+        .map(|(path, _, _)| {
+            text_change(
+                templedb_db::ChangeKind::Added,
+                path,
+                &format!("content of {path}\n"),
+                None,
+                None,
+            )
+        })
+        .collect();
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(added, vec![], vec![]))
+        .unwrap();
+    assert_eq!(written.files_processed, 5);
+
+    for (path, want_name, want_component) in cases {
+        let (_, _, file_name, component, _) = f
+            .file_row(path)
+            .unwrap_or_else(|| panic!("no project_files row for {path}"));
+        assert_eq!(file_name.as_deref(), Some(want_name), "file_name of {path}");
+        assert_eq!(
+            component.as_deref(),
+            Some(want_component),
+            "component_name of {path}"
+        );
+    }
+}
+
+/// Re-adding a tombstoned path reactivates the row instead of
+/// colliding with `UNIQUE (project_id, file_path)`.
+///
+/// This is the arm upstream's comment calls out: the scan reports the
+/// path as an *addition* because `get_files_for_project` filters
+/// `status = 'active'` and cannot see the tombstone, so a plain INSERT
+/// would raise. The assertion that matters is the id — the same row
+/// came back, rather than a second one being minted beside it.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn re_adding_a_tombstoned_path_reactivates_the_row_it_already_had() {
+    let mut f = fixture!("wp-tc-undelete");
+    f.set("old.rs", "fn old() {}\n", None).unwrap();
+    let (original_id, _, _, _, _) = f.file_row("old.rs").unwrap();
+    f.tombstone(original_id);
+    assert_eq!(
+        f.file_row("old.rs").unwrap().1.as_deref(),
+        Some("deleted"),
+        "setup tombstoned the row"
+    );
+    // `file set`'s INSERT names neither column, so both are NULL going
+    // in — which is what makes the UPDATE's effect on them visible.
+    assert_eq!(f.file_row("old.rs").unwrap().2, None);
+
+    let row = f.tree_commit("re-add", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![text_change(
+                    templedb_db::ChangeKind::Added,
+                    "old.rs",
+                    "fn new() {}\n",
+                    None,
+                    None,
+                )],
+                vec![],
+                vec![],
+            ),
+        )
+        .unwrap();
+
+    assert_eq!(
+        written.files[0].file_id, original_id,
+        "the tombstoned row was reactivated, not replaced"
+    );
+    let (id, status, file_name, component, _) = f.file_row("old.rs").unwrap();
+    assert_eq!(id, original_id);
+    assert_eq!(status.as_deref(), Some("active"));
+    assert_eq!(file_name.as_deref(), Some("old.rs"));
+    assert_eq!(component.as_deref(), Some("old"));
+
+    // Exactly one row at that path, which is the half the id alone
+    // does not establish.
+    let project_id = f.project_id;
+    let mut tx = f.writer.transaction().unwrap();
+    let n: i64 = tx
+        .query_one(
+            "SELECT COUNT(*) FROM project_files
+              WHERE project_id = $1 AND file_path = 'old.rs'",
+            &[&project_id],
+        )
+        .unwrap()
+        .get(0);
+    tx.commit().unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(f.read_back("old.rs").as_deref(), Some("fn new() {}\n"));
+}
+
+/// A modification bumps `version` and records `old_content_hash`.
+///
+/// Two claims in one test because they are the two halves of the same
+/// statement pair: the version is the UPDATE's `version + 1`, and the
+/// old hash is the only thing `record_file_change` contributes that
+/// survives the snapshot upsert that follows it.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_modification_bumps_the_version_and_keeps_the_hash_it_replaced() {
+    let mut f = fixture!("wp-tc-modified");
+    f.set("src/a.rs", "fn old() {}\n", None).unwrap();
+    let (file_id, _, _, _, _) = f.file_row("src/a.rs").unwrap();
+    let (before_hash, _, _, before_version, _) = f.committed_content(file_id).unwrap();
+    assert_eq!(before_version, Some(1));
+
+    let row = f.tree_commit("modify", None, FILES_INSTANT).unwrap();
+    let change = text_change(
+        templedb_db::ChangeKind::Modified,
+        "src/a.rs",
+        "fn new() {}\nfn more() {}\n",
+        Some(file_id),
+        Some(&before_hash),
+    );
+    let new_hash = change.content.as_ref().unwrap().hash_sha256.clone();
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(vec![], vec![change], vec![]))
+        .unwrap();
+    assert_eq!(written.files_processed, 1);
+    assert_eq!(written.files[0].file_id, file_id);
+
+    let (chash, _, clines, cversion, cupdated) = f.committed_content(file_id).unwrap();
+    assert_eq!(chash, new_hash);
+    assert_eq!(clines, Some(2));
+    assert_eq!(cversion, Some(2), "version = version + 1");
+    assert_eq!(cupdated, FILES_INSTANT);
+
+    let (_, vtype, vhash, vold, vsize, vlines) = f.file_state(row.commit_id, file_id).unwrap();
+    assert_eq!(vtype, "modified");
+    assert_eq!(vhash.as_deref(), Some(&new_hash[..]));
+    assert_eq!(
+        vold.as_deref(),
+        Some(&before_hash[..]),
+        "old_content_hash is record_file_change's only surviving column"
+    );
+    assert_eq!(vsize, Some(25));
+    assert_eq!(vlines, Some(2));
+
+    // Exactly one `project_files` row and one `file_contents` row: a
+    // modification adds neither.
+    let (same_id, status, _, _, _) = f.file_row("src/a.rs").unwrap();
+    assert_eq!(same_id, file_id);
+    assert_eq!(status.as_deref(), Some("active"));
+}
+
+/// The modification whose `file_contents` row does not exist, which
+/// upstream reached through `vcs status --refresh` and a bare UPDATE.
+///
+/// The bug this reproduces the *fix* for: a plain UPDATE touched
+/// nothing, and the `vcs_file_states` row written afterwards then
+/// claimed the file held content that no `file_contents` row pointed
+/// at. "The commit reported success, the blob landed in
+/// `content_blobs`, and the index never pointed at it." The fallback
+/// INSERT is what closes it, and the assertion that it is reached is
+/// `version = 1` — the UPDATE arm would have had nothing to increment.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_modification_with_no_current_content_row_inserts_one_at_version_1() {
+    let mut f = fixture!("wp-tc-pathonly");
+    // A path-only row: `project_files` with no `file_contents`. This is
+    // exactly `Fixture::tombstone`'s effect minus the status flip, and
+    // it is written by hand for the same reason — the state has to
+    // exist independently of the code being tested.
+    let project_id = f.project_id;
+    let file_id: i64 = {
+        let mut tx = f.writer.transaction().unwrap();
+        let id: i64 = tx
+            .query_one(
+                "INSERT INTO project_files (project_id, file_path, status)
+                 VALUES ($1, 'ghost.rs', 'active') RETURNING id",
+                &[&project_id],
+            )
+            .unwrap()
+            .get(0);
+        tx.commit().unwrap();
+        id
+    };
+    assert!(
+        f.committed_content(file_id).is_none(),
+        "setup left the path with no current content"
+    );
+
+    let row = f
+        .tree_commit("fill the ghost", None, FILES_INSTANT)
+        .unwrap();
+    let change = text_change(
+        templedb_db::ChangeKind::Modified,
+        "ghost.rs",
+        "fn real() {}\n",
+        Some(file_id),
+        None,
+    );
+    let hash = change.content.as_ref().unwrap().hash_sha256.clone();
+    f.tree_commit_files(row.commit_id, &changes_of(vec![], vec![change], vec![]))
+        .unwrap();
+
+    let (chash, csize, clines, cversion, cupdated) = f
+        .committed_content(file_id)
+        .expect("the fallback INSERT created the row the UPDATE could not find");
+    assert_eq!(chash, hash);
+    assert_eq!(csize, 13);
+    assert_eq!(clines, Some(1));
+    assert_eq!(
+        cversion,
+        Some(1),
+        "the fallback arm writes a literal 1, not version + 1"
+    );
+    assert_eq!(cupdated, FILES_INSTANT);
+    // The history row and the index now agree, which is the thing the
+    // bug broke.
+    let (_, _, vhash, _, _, _) = f.file_state(row.commit_id, file_id).unwrap();
+    assert_eq!(vhash.as_deref(), Some(&hash[..]));
+    assert_eq!(f.read_back("ghost.rs").as_deref(), Some("fn real() {}\n"));
+}
+
+/// A deletion tombstones the row, drops the content and records
+/// `'DELETED'`-or-the-old-hash.
+///
+/// The `project_files` row **survives**, which is where this command
+/// and `vcs commit-staged` part company — that one hard-deletes it.
+/// Both behaviours are upstream's and neither is ported from the other.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_deletion_tombstones_the_row_and_keeps_the_path_in_history() {
+    let mut f = fixture!("wp-tc-deleted");
+    f.set("gone.rs", "fn gone() {}\n", None).unwrap();
+    let (file_id, _, _, _, _) = f.file_row("gone.rs").unwrap();
+    let (old_hash, _, _, _, _) = f.committed_content(file_id).unwrap();
+
+    let row = f.tree_commit("delete one", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![],
+                vec![],
+                vec![deleted_change("gone.rs", file_id, Some(&old_hash))],
+            ),
+        )
+        .unwrap();
+    assert_eq!(written.files_processed, 1);
+    assert_eq!(written.files[0].kind, templedb_db::ChangeKind::Deleted);
+    assert_eq!(
+        written.files[0].content_hash, None,
+        "a deletion names no content for the snapshot block"
+    );
+
+    // Tombstoned, not removed.
+    let (same_id, status, _, _, _) = f
+        .file_row("gone.rs")
+        .expect("the project_files row survives a committed deletion here");
+    assert_eq!(same_id, file_id);
+    assert_eq!(status.as_deref(), Some("deleted"));
+    // The content row is gone, so `file cat` cannot see it either.
+    assert!(f.committed_content(file_id).is_none());
+    assert_eq!(f.read_back("gone.rs"), None);
+
+    // The history row keeps the path and the hash that was there.
+    //
+    // `file_size` is 0 and `line_count` is **NULL**, and the NULL is the
+    // assertion that matters: this is the one of upstream's three
+    // `vcs_file_states` upserts whose `DO UPDATE SET` names neither
+    // column, so the literal zeros in its `VALUES` reach a row
+    // `record_file_change` already inserted and are discarded. 0 is
+    // that statement's own literal; NULL is the column it never names.
+    //
+    // This assertion read `Some(0)` in the first draft of step 52,
+    // because the port wrote one five-column `DO UPDATE` for all three
+    // writers and the test was written against the port instead of
+    // against Python's source. Live on 2026-11-28: 1,012 of the 1,825
+    // `change_type = 'deleted'` rows hold NULL here.
+    let (vpath, vtype, vhash, vold, vsize, vlines) = f.file_state(row.commit_id, file_id).unwrap();
+    assert_eq!(vpath.as_deref(), Some("gone.rs"));
+    assert_eq!(vtype, "deleted");
+    assert_eq!(vhash.as_deref(), Some(&old_hash[..]));
+    assert_eq!(vold.as_deref(), Some(&old_hash[..]));
+    assert_eq!(vsize, Some(0));
+    assert_eq!(
+        vlines, None,
+        "upstream's deletion upsert does not name `line_count`, so the row keeps \
+         the NULL `record_file_change` left"
+    );
+}
+
+/// A deletion with no `old_hash` writes the `'DELETED'` sentinel.
+///
+/// `change.old_hash or 'DELETED'`, and the branch is reachable from a
+/// real scan: `scan_changes` leaves `old_hash` NULL for a tracked path
+/// whose current content row holds a NULL hash. 29 live
+/// `vcs_file_states` rows carry a NULL here instead and predate the
+/// sentinel.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_deletion_with_no_old_hash_writes_the_sentinel() {
+    let mut f = fixture!("wp-tc-sentinel");
+    f.set("nohash.rs", "fn x() {}\n", None).unwrap();
+    let (file_id, _, _, _, _) = f.file_row("nohash.rs").unwrap();
+    let row = f
+        .tree_commit("delete unhashed", None, FILES_INSTANT)
+        .unwrap();
+    f.tree_commit_files(
+        row.commit_id,
+        &changes_of(
+            vec![],
+            vec![],
+            vec![deleted_change("nohash.rs", file_id, None)],
+        ),
+    )
+    .unwrap();
+    let (_, vtype, vhash, vold, _, _) = f.file_state(row.commit_id, file_id).unwrap();
+    assert_eq!(vtype, "deleted");
+    assert_eq!(vhash.as_deref(), Some("DELETED"));
+    assert_eq!(vold, None, "there was no hash to record as the old one");
+}
+
+/// `_settle_working_state` retires the row holding the committed bytes
+/// and leaves a row holding different bytes alone.
+///
+/// The scoping is the whole of this function and the reason it exists:
+/// upstream measured **38 of 288 rows on `bza` stuck at
+/// `state = 'modified'` for two days** because the added and modified
+/// paths did not clear them. Scoped by `content_hash` rather than by
+/// `file_id`, so another session's genuinely pending edit survives —
+/// which is the half a test that only checked the first row would miss.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn settling_the_working_state_retires_the_committed_hash_and_only_that() {
+    let mut f = fixture!("wp-tc-settle");
+    // `set_as`'s stage resolves a branch and there is none until
+    // something mints one, which `a_write_with_a_session_stages_the_
+    // new_hash` already establishes. Minted here rather than left to
+    // `tree_commit` below, because the stage has to exist *before* the
+    // commit that retires it.
+    f.branch("main");
+    let (session_id, session) = f.session();
+    // Two files, each with a staged working-state row. One will be
+    // committed with the bytes it holds; the other is committed with
+    // *different* bytes, which is another session's pending edit.
+    f.set_as("same.rs", "fn same() {}\n", Some(session), true)
+        .unwrap();
+    f.set_as("other.rs", "fn pending() {}\n", Some(session), true)
+        .unwrap();
+    let (same_id, _, _, _, _) = f.file_row("same.rs").unwrap();
+    let (other_id, _, _, _, _) = f.file_row("other.rs").unwrap();
+    let (same_hash, _, _, _, _) = f.committed_content(same_id).unwrap();
+    let (other_hash, _, _, _, _) = f.committed_content(other_id).unwrap();
+
+    // Both staged, both naming their own content.
+    assert_eq!(f.working_rows(same_id).len(), 1);
+    assert_eq!(f.working_rows(other_id).len(), 1);
+    // `'added'`, not `'modified'`: `file set`'s stage classifies by
+    // whether the file had content before, and both of these are new.
+    // The state the settle test is about is "not `unmodified`", and
+    // spelling the actual value keeps that from being asserted by a
+    // string that happens to be right for the wrong reason.
+    assert_eq!(f.working_rows(same_id)[0].0, "added");
+    assert_eq!(f.working_rows(other_id)[0].0, "added");
+
+    let row = f.tree_commit("settle", None, FILES_INSTANT).unwrap();
+    f.tree_commit_files(
+        row.commit_id,
+        &changes_of(
+            vec![],
+            vec![
+                // Committed with the bytes the staged row holds: its
+                // row has nothing left to report.
+                text_change(
+                    templedb_db::ChangeKind::Modified,
+                    "same.rs",
+                    "fn same() {}\n",
+                    Some(same_id),
+                    Some(&same_hash),
+                ),
+                // Committed with different bytes: the staged row is a
+                // real pending edit and must survive.
+                text_change(
+                    templedb_db::ChangeKind::Modified,
+                    "other.rs",
+                    "fn committed() {}\n",
+                    Some(other_id),
+                    Some(&other_hash),
+                ),
+            ],
+            vec![],
+        ),
+    )
+    .unwrap();
+
+    let settled = f.working_rows(same_id);
+    assert_eq!(settled.len(), 1, "the row is retired, not deleted");
+    assert_eq!(settled[0].0, "unmodified");
+    assert_eq!(settled[0].1, None, "staged_by_session_id is cleared");
+
+    let survived = f.working_rows(other_id);
+    assert_eq!(survived.len(), 1);
+    assert_eq!(
+        survived[0].0, "added",
+        "a row holding different bytes is another session's pending edit"
+    );
+    assert_eq!(survived[0].1, Some(session_id), "and it keeps its session");
+}
+
+/// A committed deletion deletes the working-state row outright, where
+/// an addition or a modification only retires it.
+///
+/// The asymmetry is upstream's, and it is unscoped by hash where
+/// `_settle_working_state` is scoped — so another session's pending
+/// edit to a file being deleted goes with it. Reproduced, and asserted
+/// in the direction that makes the asymmetry visible rather than only
+/// the direction that makes it look tidy.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_committed_deletion_deletes_the_working_state_rather_than_retiring_it() {
+    let mut f = fixture!("wp-tc-settle-del");
+    f.branch("main");
+    let (_session_id, session) = f.session();
+    f.set_as("doomed.rs", "fn doomed() {}\n", Some(session), true)
+        .unwrap();
+    let (file_id, _, _, _, _) = f.file_row("doomed.rs").unwrap();
+    let (hash, _, _, _, _) = f.committed_content(file_id).unwrap();
+    assert_eq!(f.working_rows(file_id).len(), 1);
+
+    let row = f.tree_commit("delete staged", None, FILES_INSTANT).unwrap();
+    f.tree_commit_files(
+        row.commit_id,
+        &changes_of(
+            vec![],
+            vec![],
+            vec![deleted_change("doomed.rs", file_id, Some(&hash))],
+        ),
+    )
+    .unwrap();
+    assert!(
+        f.working_rows(file_id).is_empty(),
+        "the deletion subsumes any prior staged edit, row and all"
+    );
+}
+
+/// Migration 127's `link_intent_to_commit`, reproduced: committing the
+/// bytes an applied intent proposed sets its `applied_commit_id`.
+///
+/// The trigger is the **only writer of that column anywhere** —
+/// nothing in upstream's Python issues the UPDATE — and the column is
+/// in the mirrored subset, so a port that left it to a database with no
+/// triggers would diverge invisibly to all three sweeps at once. Live,
+/// 2026-11-28: 1,631 of 2,125 rows carry one, against the 980
+/// migration 127 backfilled.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn committing_an_intents_bytes_links_it_to_the_commit() {
+    let mut f = fixture!("wp-tc-intentlink");
+    // `file set` records an intent and marks it applied immediately,
+    // which is the state the trigger matches on.
+    let out = f.set("linked.rs", "fn linked() {}\n", None).unwrap();
+    let intent_id = out
+        .intent_id
+        .expect("`file set` recorded an applied intent");
+    let (file_id, _, _, _, _) = f.file_row("linked.rs").unwrap();
+    let (hash, _, _, _, _) = f.committed_content(file_id).unwrap();
+    assert_eq!(f.intent(intent_id).applied_commit_id, None);
+
+    // The commit has to be no earlier than the intent: the trigger's
+    // `ei.created_at <= c.commit_timestamp` bound is what stops a file
+    // that oscillates A -> B -> A from letting an old intent be claimed
+    // by a much later commit.
+    let row = f
+        .tree_commit("land the intent", None, FILES_INSTANT)
+        .unwrap();
+    f.tree_commit_files(
+        row.commit_id,
+        &changes_of(
+            vec![],
+            vec![text_change(
+                templedb_db::ChangeKind::Modified,
+                "linked.rs",
+                "fn linked() {}\n",
+                Some(file_id),
+                Some(&hash),
+            )],
+            vec![],
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        f.intent(intent_id).applied_commit_id,
+        Some(row.commit_id),
+        "the trigger's effect, spelled out in Rust"
+    );
+}
+
+/// A committed **deletion** links no intent, because the hash
+/// `record_file_change` passes is the literal `'DELETED'`.
+///
+/// This is the one place the two `vcs_file_states` statements disagree
+/// about the hash, and it decides the trigger's input: the row ends up
+/// holding the file's old hash, but the trigger saw `'DELETED'`, which
+/// matches no `edit_intents.new_content_hash`. A port that had fired
+/// the link from the second statement instead would have linked the
+/// intent here — the wrong answer, arrived at by picking the more
+/// obvious of two statements.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_committed_deletion_links_no_intent_even_though_the_row_holds_the_hash() {
+    let mut f = fixture!("wp-tc-intentdel");
+    let out = f.set("unlinked.rs", "fn unlinked() {}\n", None).unwrap();
+    let intent_id = out.intent_id.unwrap();
+    let (file_id, _, _, _, _) = f.file_row("unlinked.rs").unwrap();
+    let (hash, _, _, _, _) = f.committed_content(file_id).unwrap();
+
+    let row = f.tree_commit("delete it", None, FILES_INSTANT).unwrap();
+    f.tree_commit_files(
+        row.commit_id,
+        &changes_of(
+            vec![],
+            vec![],
+            vec![deleted_change("unlinked.rs", file_id, Some(&hash))],
+        ),
+    )
+    .unwrap();
+
+    // The row holds the hash the intent proposed...
+    let (_, _, vhash, _, _, _) = f.file_state(row.commit_id, file_id).unwrap();
+    assert_eq!(vhash.as_deref(), Some(&hash[..]));
+    // ...and the intent is still unlinked, because the statement the
+    // trigger fires on passed `'DELETED'`.
+    assert_eq!(
+        f.intent(intent_id).applied_commit_id,
+        None,
+        "the trigger's input is record_file_change's hash, not the row's"
+    );
+}
+
+/// The arm no live row has ever reached: a classified type the
+/// `file_types` table does not have gets auto-registered.
+///
+/// 0 of the 188 live rows are `'uncategorized'` and 0 carry the
+/// `'Auto-registered on first commit'` description, so this is the
+/// create arm's only test anywhere — the same situation step 49 found
+/// for `get_or_create_branch`'s resolve arm, and the same reason to
+/// test it: an arm the data cannot reach is the one a port is least
+/// likely to be told it got wrong.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn an_unregistered_classified_type_is_minted_on_first_commit() {
+    let mut f = fixture!("wp-tc-filetype");
+    // The classifier's answer for this path, whatever it is, minus the
+    // row — so the lookup misses and the create arm runs.
+    let type_name = templedb_db::classify_path("src/thing.rs")
+        .unwrap_or(templedb_db::GENERIC_TEXT_TYPE)
+        .to_string();
+    {
+        let mut tx = f.writer.transaction().unwrap();
+        tx.execute("DELETE FROM file_types WHERE type_name = $1", &[&type_name])
+            .unwrap();
+        tx.commit().unwrap();
+    }
+    f.types.push(type_name.clone());
+
+    let row = f.tree_commit("mint a type", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![text_change(
+                    templedb_db::ChangeKind::Added,
+                    "src/thing.rs",
+                    "fn t() {}\n",
+                    None,
+                    None,
+                )],
+                vec![],
+                vec![],
+            ),
+        )
+        .unwrap();
+    assert_eq!(written.file_types_registered, vec![type_name.clone()]);
+
+    let mut tx = f.writer.transaction().unwrap();
+    let r = tx
+        .query_one(
+            "SELECT id, category, description, created_at
+               FROM file_types WHERE type_name = $1",
+            &[&type_name],
+        )
+        .unwrap();
+    let (minted_id, category, description, created_at): (i64, String, Option<String>, String) =
+        (r.get(0), r.get(1), r.get(2), r.get(3));
+    tx.commit().unwrap();
+    assert_eq!(category, "uncategorized");
+    assert_eq!(
+        description.as_deref(),
+        Some("Auto-registered on first commit")
+    );
+    assert_eq!(created_at, FILES_INSTANT, "from the injected clock");
+
+    // And the file points at the row that was just minted, which is
+    // what distinguishes this from "a row exists".
+    let (_, _, _, _, type_id) = f.file_row("src/thing.rs").unwrap();
+    assert_eq!(type_id, Some(minted_id));
+}
+
+/// A binary addition writes `content_blob` and `content_type` =
+/// `'binary'`, which is **not** what `file set` writes.
+///
+/// `fileset::store_blob` spells the same column `'binary_asset'`, and
+/// the two values really do coexist live — 102 rows are `'binary'` and
+/// 2 are `'binary_asset'`. This is the assertion that keeps the two
+/// writers from being folded into one statement that would have to be
+/// wrong for one of them.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_binary_addition_is_binary_and_not_binary_asset() {
+    let mut f = fixture!("wp-tc-binary");
+    let bytes: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x00, 0x01, 0xff];
+    let hash = sha256_hex(&bytes);
+    let change = templedb_db::ScanChange {
+        kind: templedb_db::ChangeKind::Added,
+        file_path: "assets/logo.png".to_string(),
+        file_id: None,
+        old_hash: None,
+        content: Some(templedb_db::FileContent {
+            body: templedb_db::Body::Binary(bytes.clone()),
+            file_size: bytes.len() as u64,
+            hash_sha256: hash.clone(),
+        }),
+    };
+    let row = f.tree_commit("add a blob", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(vec![change], vec![], vec![]))
+        .unwrap();
+
+    let (ctype, text, blob, size) = f.blob(&hash).unwrap();
+    assert_eq!(ctype, "binary", "ContentStore's value, not `file set`'s");
+    assert_eq!(text, None);
+    assert_eq!(blob.as_deref(), Some(&bytes[..]));
+    assert_eq!(size, 7);
+
+    // `line_count` is NULL rather than 0 for a binary file, which is
+    // Python's `line_count=None` and is a different claim from the
+    // literal 0 `scan_directory` writes for an asset.
+    let (_, _, clines, _, _) = f.committed_content(written.files[0].file_id).unwrap();
+    assert_eq!(clines, None);
+    let (_, _, _, _, _, vlines) = f
+        .file_state(row.commit_id, written.files[0].file_id)
+        .unwrap();
+    assert_eq!(vlines, None);
+}
+
+/// All three loops in one call, in Python's order, with
+/// `files_processed` counting every change exactly once.
+///
+/// The order claim is the one worth a test: upstream runs additions,
+/// then modifications, then deletions, and `write_file_changes`
+/// returns them in that order rather than in the order a caller
+/// happened to assemble the lists.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_three_loops_run_in_upstreams_order_and_count_every_change() {
+    let mut f = fixture!("wp-tc-allthree");
+    f.set("mod.rs", "fn before() {}\n", None).unwrap();
+    f.set("del.rs", "fn doomed() {}\n", None).unwrap();
+    let (mod_id, _, _, _, _) = f.file_row("mod.rs").unwrap();
+    let (del_id, _, _, _, _) = f.file_row("del.rs").unwrap();
+    let (mod_hash, _, _, _, _) = f.committed_content(mod_id).unwrap();
+    let (del_hash, _, _, _, _) = f.committed_content(del_id).unwrap();
+
+    let row = f.tree_commit("all three", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![text_change(
+                    templedb_db::ChangeKind::Added,
+                    "add.rs",
+                    "fn added() {}\n",
+                    None,
+                    None,
+                )],
+                vec![text_change(
+                    templedb_db::ChangeKind::Modified,
+                    "mod.rs",
+                    "fn after() {}\n",
+                    Some(mod_id),
+                    Some(&mod_hash),
+                )],
+                vec![deleted_change("del.rs", del_id, Some(&del_hash))],
+            ),
+        )
+        .unwrap();
+
+    assert_eq!(written.files_processed, 3);
+    let kinds: Vec<_> = written.files.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            templedb_db::ChangeKind::Added,
+            templedb_db::ChangeKind::Modified,
+            templedb_db::ChangeKind::Deleted,
+        ]
+    );
+    let paths: Vec<&str> = written.files.iter().map(|c| c.file_path.as_str()).collect();
+    assert_eq!(paths, vec!["add.rs", "mod.rs", "del.rs"]);
+
+    // Three `vcs_file_states` rows on one commit, one per file.
+    let mut tx = f.writer.transaction().unwrap();
+    let n: i64 = tx
+        .query_one(
+            "SELECT COUNT(*) FROM vcs_file_states WHERE commit_id = $1",
+            &[&row.commit_id],
+        )
+        .unwrap()
+        .get(0);
+    tx.commit().unwrap();
+    assert_eq!(n, 3);
+
+    assert_eq!(f.read_back("add.rs").as_deref(), Some("fn added() {}\n"));
+    assert_eq!(f.read_back("mod.rs").as_deref(), Some("fn after() {}\n"));
+    assert_eq!(f.read_back("del.rs"), None);
+}
+
+// ---------------------------------------------------------------------
+// Step 53 — the checkout snapshot refresh of `templedb commit <slug> <dir>`
+// ---------------------------------------------------------------------
+
+/// The instant the step-53 refreshes stamp.
+///
+/// Deliberately later than [`FILES_INSTANT`], because two of the
+/// assertions below are about *which* of the two timestamps a column
+/// ends up holding — and a shared constant would make both pass against
+/// a port that wrote the wrong one.
+const SNAPSHOT_INSTANT: &str = "2026-11-29 11:00:00";
+
+/// The workspace directory the fixtures register.
+const WORKSPACE: &str = "/tmp/write-parity-tree";
+
+/// An addition records a snapshot at the version its writer just left.
+///
+/// The version is the claim. `_commit_added_file` writes the literal 1
+/// into `file_contents`, and the refresh reads it back rather than
+/// assuming it — so this asserts both that the read happened and that
+/// it happened *after* the writer, which is the ordering the whole block
+/// depends on.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn an_addition_records_a_snapshot_at_the_version_its_writer_left() {
+    let mut f = fixture!("wp-cs-added");
+    let checkout_id = f.checkout(WORKSPACE);
+    let row = f.tree_commit("add one", None, FILES_INSTANT).unwrap();
+    let change = text_change(
+        templedb_db::ChangeKind::Added,
+        "src/added.rs",
+        "fn added() {}\n",
+        None,
+        None,
+    );
+    let hash = change.content.as_ref().unwrap().hash_sha256.clone();
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(vec![change], vec![], vec![]))
+        .unwrap();
+    let file_id = written.files[0].file_id;
+
+    let out = f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+    assert_eq!(out.checkout_id, Some(checkout_id));
+    assert_eq!(out.recorded, 1);
+    assert_eq!(out.removed, 0);
+
+    let (_, got_hash, version, at) = f.snapshot(checkout_id, file_id).expect("a snapshot row");
+    assert_eq!(got_hash, hash);
+    assert_eq!(version, 1);
+    // The refresh's instant, not the writers'. `record_snapshot` names
+    // the column rather than letting a default supply it.
+    assert_eq!(at, SNAPSHOT_INSTANT);
+    // And the version really was read rather than hardcoded: it is what
+    // the writer put in `file_contents`.
+    assert_eq!(f.content_version(file_id), Some(1));
+}
+
+/// A modification records the **bumped** version, not the one it
+/// replaced.
+///
+/// This is the half of the ordering claim an addition cannot make.
+/// `_commit_modified_file` is `version = version + 1`, so a refresh that
+/// ran before the writers — or that read a cached value — would record
+/// 1 here where Python records 2.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_modification_records_the_bumped_version_and_not_the_one_it_replaced() {
+    let mut f = fixture!("wp-cs-modified");
+    let checkout_id = f.checkout(WORKSPACE);
+    let before = f.set("src/mod.rs", "fn before() {}\n", None).unwrap();
+    let file_id = f.file_id("src/mod.rs");
+    let seeded = f.content_version(file_id);
+
+    let row = f.tree_commit("modify one", None, FILES_INSTANT).unwrap();
+    let change = text_change(
+        templedb_db::ChangeKind::Modified,
+        "src/mod.rs",
+        "fn after() {}\n",
+        Some(file_id),
+        Some(&before.hash),
+    );
+    let hash = change.content.as_ref().unwrap().hash_sha256.clone();
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(vec![], vec![change], vec![]))
+        .unwrap();
+
+    f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+
+    let bumped = f.content_version(file_id).expect("current content");
+    assert_eq!(
+        bumped,
+        seeded.expect("`set` leaves a current row") + 1,
+        "the writer's UPDATE is `version = version + 1`"
+    );
+    let (_, got_hash, version, _) = f.snapshot(checkout_id, file_id).expect("a snapshot row");
+    assert_eq!(
+        version, bumped,
+        "the snapshot records the post-bump version"
+    );
+    assert_eq!(got_hash, hash, "and the hash just committed");
+}
+
+/// **Refreshing a snapshot reassigns its id**, because `INSERT OR
+/// REPLACE` is not an upsert.
+///
+/// The finding of this step. SQLite's REPLACE deletes the conflicting
+/// row and inserts a new one, so the id moves; an
+/// `ON CONFLICT (checkout_id, file_id) DO UPDATE` — the obvious and
+/// shorter Postgres translation — keeps it, and agrees on every other
+/// column. `checkout_snapshots.id` is in the mirrored subset and is the
+/// state digest's key, so that disagreement is the silent-divergence
+/// shape this README calls a defect.
+///
+/// Flipping `record_snapshot` to a `DO UPDATE` makes this fail on the
+/// first assertion by name, and nothing else in the suite notices.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn refreshing_a_snapshot_reassigns_its_id_because_replace_is_not_an_upsert() {
+    let mut f = fixture!("wp-cs-replace");
+    let checkout_id = f.checkout(WORKSPACE);
+    let before = f.set("src/held.rs", "fn before() {}\n", None).unwrap();
+    let file_id = f.file_id("src/held.rs");
+    // The baseline the tree was cut at, which is what the refresh has to
+    // replace rather than update.
+    let old_id = f.seed_snapshot(
+        checkout_id,
+        file_id,
+        "the-hash-the-tree-was-cut-at",
+        1,
+        "2026-01-01 00:00:00",
+    );
+
+    let row = f.tree_commit("refresh it", None, FILES_INSTANT).unwrap();
+    let change = text_change(
+        templedb_db::ChangeKind::Modified,
+        "src/held.rs",
+        "fn after() {}\n",
+        Some(file_id),
+        Some(&before.hash),
+    );
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(vec![], vec![change], vec![]))
+        .unwrap();
+    f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+
+    let (new_id, _, _, at) = f.snapshot(checkout_id, file_id).expect("a snapshot row");
+    assert_ne!(
+        new_id, old_id,
+        "REPLACE deletes and re-inserts, so the id must move — a \
+         `DO UPDATE` would have kept {old_id}"
+    );
+    assert!(
+        new_id > old_id,
+        "and the fresh id comes from the sequence, so it is higher: \
+         {new_id} against {old_id}"
+    );
+    // Still exactly one row for the pair: the UNIQUE holds, which is
+    // what makes this a replacement rather than a second row.
+    assert_eq!(f.snapshot_count(), 1);
+    // And the row is wholly new rather than partly updated.
+    assert_eq!(at, SNAPSHOT_INSTANT);
+}
+
+/// A committed deletion drops the snapshot row rather than rewriting it.
+///
+/// Upstream's third loop is a `DELETE`, not a `record_snapshot` with a
+/// tombstone hash — which is the only arm of the three that is a
+/// different statement, and the reason `CommittedFile::content_hash` is
+/// an `Option`.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_committed_deletion_drops_the_snapshot_row() {
+    let mut f = fixture!("wp-cs-deleted");
+    let checkout_id = f.checkout(WORKSPACE);
+    let before = f.set("src/gone.rs", "fn gone() {}\n", None).unwrap();
+    let file_id = f.file_id("src/gone.rs");
+    f.seed_snapshot(checkout_id, file_id, &before.hash, 1, "2026-01-01 00:00:00");
+    assert_eq!(f.snapshot_count(), 1, "the baseline this will remove");
+
+    let row = f.tree_commit("delete one", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![],
+                vec![],
+                vec![deleted_change("src/gone.rs", file_id, Some(&before.hash))],
+            ),
+        )
+        .unwrap();
+
+    let out = f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+    assert_eq!(out.recorded, 0, "a deletion records nothing");
+    assert_eq!(out.removed, 1);
+    assert_eq!(f.snapshot(checkout_id, file_id), None);
+    assert_eq!(f.snapshot_count(), 0);
+}
+
+/// A deletion the tree held no snapshot for removes nothing, and is not
+/// an error.
+///
+/// Upstream's DELETE is unconditional — no existence check, no rowcount
+/// — so a file this checkout never had a baseline for is a statement
+/// that touches zero rows. [`templedb_db::SnapshotRefresh::removed`]
+/// counts rows and not files for exactly this case, which is why it can
+/// be lower than `changes.deleted`.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_deletion_with_no_snapshot_removes_nothing_and_is_not_an_error() {
+    let mut f = fixture!("wp-cs-deleted-nosnap");
+    let checkout_id = f.checkout(WORKSPACE);
+    let before = f.set("src/never.rs", "fn never() {}\n", None).unwrap();
+    let file_id = f.file_id("src/never.rs");
+    assert_eq!(f.snapshot_count(), 0, "no baseline was ever recorded");
+
+    let row = f.tree_commit("delete one", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![],
+                vec![],
+                vec![deleted_change("src/never.rs", file_id, Some(&before.hash))],
+            ),
+        )
+        .unwrap();
+
+    let out = f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+    assert_eq!(out.checkout_id, Some(checkout_id));
+    assert_eq!(
+        out.removed, 0,
+        "one deleted file, zero snapshot rows — the count is of rows"
+    );
+    assert_eq!(f.snapshot_count(), 0);
+}
+
+/// The refresh stamps `checkouts.last_sync_at`.
+///
+/// `update_sync_time` is the first statement of upstream's
+/// `if checkout:` body, and the column it writes is the one step 53 put
+/// into the mirrored subset. Nothing in this port reads it; a port that
+/// skipped the UPDATE would have been a silent divergence, because no
+/// sweep can see a column no command prints.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_refresh_stamps_the_checkouts_sync_time() {
+    let mut f = fixture!("wp-cs-sync");
+    let checkout_id = f.checkout(WORKSPACE);
+    assert_eq!(
+        f.last_sync(checkout_id),
+        None,
+        "the fixture leaves it NULL, which is 177 of 315 live rows"
+    );
+
+    let row = f.tree_commit("stamp it", None, FILES_INSTANT).unwrap();
+    // Zero changes, which is the point: the sync time moves because the
+    // *checkout resolved*, not because a file was written.
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(vec![], vec![], vec![]))
+        .unwrap();
+    f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+
+    assert_eq!(
+        f.last_sync(checkout_id).as_deref(),
+        Some(SNAPSHOT_INSTANT),
+        "the clock's instant, not `datetime('now')` and not the \
+         writers' instant"
+    );
+}
+
+/// An unregistered workspace directory skips the **whole** block.
+///
+/// Upstream's `if checkout:` guards the sync time as well as the
+/// snapshots, so a commit of a path the `checkouts` table does not know
+/// writes neither — and still reports success. That is live-reachable
+/// rather than defensive: the command takes an arbitrary directory, and
+/// only 34 of the 315 live rows are active.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn an_unregistered_workspace_directory_skips_the_whole_block() {
+    let mut f = fixture!("wp-cs-unregistered");
+    // Registered at one path, committed from another. So the project
+    // *has* a checkout — the guard is about the path, not about the
+    // project having any row at all.
+    let checkout_id = f.checkout(WORKSPACE);
+
+    let row = f.tree_commit("add one", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![text_change(
+                    templedb_db::ChangeKind::Added,
+                    "src/added.rs",
+                    "fn added() {}\n",
+                    None,
+                    None,
+                )],
+                vec![],
+                vec![],
+            ),
+        )
+        .unwrap();
+    let file_id = written.files[0].file_id;
+
+    let out = f
+        .tree_commit_snapshots("/tmp/some-other-tree-entirely", &written)
+        .unwrap();
+    assert_eq!(out.checkout_id, None, "the guard fell through");
+    assert_eq!(out.recorded, 0);
+    assert_eq!(out.removed, 0);
+    assert_eq!(f.snapshot(checkout_id, file_id), None);
+    assert_eq!(f.snapshot_count(), 0);
+    assert_eq!(
+        f.last_sync(checkout_id),
+        None,
+        "the sync time is inside the guard, not beside it"
+    );
+}
+
+/// A modification of a file with no current content row snapshots
+/// version 1.
+///
+/// The arm exists because `_commit_modified_file`'s counted UPDATE
+/// inserts at the literal 1 when its UPDATE touched nothing — the
+/// importer can index a `project_files` row with no `file_contents`, and
+/// the scan then calls that path *modified*. So the refresh's version
+/// read finds the row that fallback just created, which is why
+/// upstream's own `else 1` is unreachable from this caller even though
+/// 60 of the 2,548 live active files are in the state that would reach
+/// it.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_modification_with_no_current_content_snapshots_version_1() {
+    let mut f = fixture!("wp-cs-no-current");
+    let checkout_id = f.checkout(WORKSPACE);
+    f.set("src/bare.rs", "fn bare() {}\n", None).unwrap();
+    let file_id = f.file_id("src/bare.rs");
+    // Strip the current content, leaving the `project_files` row — the
+    // importer's state, reproduced.
+    {
+        let mut tx = f.writer.transaction().unwrap();
+        tx.execute("DELETE FROM file_contents WHERE file_id = $1", &[&file_id])
+            .unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(f.content_version(file_id), None);
+
+    let row = f
+        .tree_commit("modify the bare one", None, FILES_INSTANT)
+        .unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![],
+                vec![text_change(
+                    templedb_db::ChangeKind::Modified,
+                    "src/bare.rs",
+                    "fn after() {}\n",
+                    Some(file_id),
+                    None,
+                )],
+                vec![],
+            ),
+        )
+        .unwrap();
+    f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+
+    assert_eq!(
+        f.content_version(file_id),
+        Some(1),
+        "the writer's fallback INSERT, not its bump"
+    );
+    let (_, _, version, _) = f.snapshot(checkout_id, file_id).expect("a snapshot row");
+    assert_eq!(version, 1);
+}
+
+/// All three arms in one refresh, counted and in upstream's order.
+///
+/// The companion to `the_three_loops_run_in_upstreams_order_and_count_
+/// every_change` one block up: that one pins the writers, this one pins
+/// what the refresh does with their result — two snapshots recorded, one
+/// removed, and the removed one is the deletion's.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_refresh_records_two_and_removes_one_across_the_three_arms() {
+    let mut f = fixture!("wp-cs-mixed");
+    let checkout_id = f.checkout(WORKSPACE);
+    let mod_before = f.set("mod.rs", "fn before() {}\n", None).unwrap();
+    let mod_id = f.file_id("mod.rs");
+    let del_before = f.set("del.rs", "fn doomed() {}\n", None).unwrap();
+    let del_id = f.file_id("del.rs");
+    // Baselines for both pre-existing files. The modification's is
+    // replaced; the deletion's is removed.
+    f.seed_snapshot(
+        checkout_id,
+        mod_id,
+        &mod_before.hash,
+        1,
+        "2026-01-01 00:00:00",
+    );
+    f.seed_snapshot(
+        checkout_id,
+        del_id,
+        &del_before.hash,
+        1,
+        "2026-01-01 00:00:00",
+    );
+    assert_eq!(f.snapshot_count(), 2);
+
+    let row = f.tree_commit("all three", None, FILES_INSTANT).unwrap();
+    let written = f
+        .tree_commit_files(
+            row.commit_id,
+            &changes_of(
+                vec![text_change(
+                    templedb_db::ChangeKind::Added,
+                    "add.rs",
+                    "fn added() {}\n",
+                    None,
+                    None,
+                )],
+                vec![text_change(
+                    templedb_db::ChangeKind::Modified,
+                    "mod.rs",
+                    "fn after() {}\n",
+                    Some(mod_id),
+                    Some(&mod_before.hash),
+                )],
+                vec![deleted_change("del.rs", del_id, Some(&del_before.hash))],
+            ),
+        )
+        .unwrap();
+    let add_id = written.files[0].file_id;
+
+    let out = f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+    assert_eq!(out.recorded, 2, "the addition and the modification");
+    assert_eq!(out.removed, 1, "the deletion");
+
+    // Two rows left: the addition's new one and the modification's
+    // replacement. The deletion's is gone.
+    assert_eq!(f.snapshot_count(), 2);
+    assert!(f.snapshot(checkout_id, add_id).is_some());
+    assert!(f.snapshot(checkout_id, mod_id).is_some());
+    assert_eq!(f.snapshot(checkout_id, del_id), None);
+}
+
+/// The refresh re-baselines the tree, so the conflict detector stops
+/// accusing it.
+///
+/// This is the assertion the step exists for, and the only one here that
+/// is about a *reader*. Upstream's comment on the block is
+/// `CRITICAL ... This prevents false conflicts on next commit`: before
+/// the refresh, the committed file's baseline is a version behind and
+/// holds a hash the tree never saw, which is both of
+/// `_detect_conflicts`'s arms at once; after it, neither fires.
+///
+/// Measured through the port's own detector rather than asserted about
+/// the rows, because "no false conflict" is a property of the reader and
+/// not of the snapshot.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_refresh_is_what_stops_the_detector_accusing_the_commit() {
+    let mut f = fixture!("wp-cs-noaccuse");
+    let checkout_id = f.checkout(WORKSPACE);
+    let before = f.set("src/live.rs", "fn before() {}\n", None).unwrap();
+    let file_id = f.file_id("src/live.rs");
+    let seeded_version = f.content_version(file_id).unwrap();
+    let baseline = f.seed_snapshot(
+        checkout_id,
+        file_id,
+        &before.hash,
+        seeded_version,
+        "2026-01-01 00:00:00",
+    );
+
+    let row = f.tree_commit("commit it", None, FILES_INSTANT).unwrap();
+    let change = text_change(
+        templedb_db::ChangeKind::Modified,
+        "src/live.rs",
+        "fn after() {}\n",
+        Some(file_id),
+        Some(&before.hash),
+    );
+    let after_hash = change.content.as_ref().unwrap().hash_sha256.clone();
+    let written = f
+        .tree_commit_files(row.commit_id, &changes_of(vec![], vec![change], vec![]))
+        .unwrap();
+
+    // Before the refresh the stale baseline is exactly what a false
+    // conflict is made of: an older version and a hash that is not the
+    // one now current.
+    let (still, stale_hash, stale_version, _) =
+        f.snapshot(checkout_id, file_id).expect("the baseline");
+    assert_eq!(still, baseline, "untouched by the writers");
+    assert_eq!(stale_hash, before.hash);
+    assert!(stale_version < f.content_version(file_id).unwrap());
+
+    f.tree_commit_snapshots(WORKSPACE, &written).unwrap();
+
+    let (_, fresh_hash, fresh_version, _) =
+        f.snapshot(checkout_id, file_id).expect("the new baseline");
+    assert_eq!(
+        fresh_hash, after_hash,
+        "the baseline now holds the bytes just committed, so the \
+         content arm cannot fire"
+    );
+    assert_eq!(
+        fresh_version,
+        f.content_version(file_id).unwrap(),
+        "and it is level with the current version, so the version arm \
+         cannot fire either"
+    );
+}
+
+// ---------------------------------------------------------------------
+// Step 55: the four `CheckoutRepository` writers.
+//
+// Cross-read like everything else in this file, with one addition that
+// is new here: two of these assertions are about a **constraint**
+// rather than about a row. `checkouts_one_canonical` and
+// `checkouts_one_edit_per_session` are partial UNIQUE indexes the
+// subset gained with this step, and the only way to check that a port
+// of `create_or_update` interacts with them the way upstream's does is
+// to reach the collision and assert the engine refuses. A test that
+// only read rows back would pass against a schema that declared
+// neither index — which is exactly the silent divergence this project
+// treats as a defect, one layer down in the DDL.
+
+/// A path nothing has registered is inserted, at every column the
+/// statement names.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn registering_a_new_tree_writes_the_seven_columns_the_upsert_names() {
+    let mut f = fixture!("wp-checkout-create");
+    let (session, _) = f.session();
+    let path = "/home/t/.config/templedb/edit-workspaces/wp-checkout-create/agent-1";
+
+    let id = f
+        .register(
+            "2026-05-01 00:00:00",
+            path,
+            "main",
+            Some(templedb_db::CheckoutKind::Edit),
+            Some(session),
+        )
+        .unwrap();
+
+    let row = f.checkout_row(id).expect("the row the upsert inserted");
+    assert_eq!(row.0, f.project_id);
+    assert_eq!(row.1, path);
+    assert_eq!(row.2.as_deref(), Some("main"));
+    assert_eq!(row.3.as_deref(), Some("2026-05-01 00:00:00"));
+    // The eighth column, and the one the statement must not touch. A
+    // fresh insert has never been synced.
+    assert_eq!(row.4, None);
+    assert_eq!(row.5, Some(1));
+    assert_eq!(row.6.as_deref(), Some("edit"));
+    assert_eq!(row.7, Some(session));
+}
+
+/// With no `kind` the path decides, which is upstream's
+/// `kind or self.classify_path(checkout_path)`.
+///
+/// Both branches that matter, in one test because they differ only in
+/// the path: a canonical path takes no owner even though one was
+/// passed, and an unrecognised path is `scratch`.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn an_absent_kind_is_classified_from_the_path() {
+    let mut f = fixture!("wp-checkout-classify");
+    let (session, _) = f.session();
+
+    let canonical = f
+        .register(
+            "2026-05-01 00:00:00",
+            "/home/t/.config/templedb/checkouts/wp-checkout-classify",
+            "main",
+            None,
+            // Passed and dropped: upstream's `if kind != 'edit':
+            // session_id = None` is unconditional, so an explicit id on
+            // a canonical path is discarded rather than refused.
+            Some(session),
+        )
+        .unwrap();
+    let row = f.checkout_row(canonical).unwrap();
+    assert_eq!(row.6.as_deref(), Some("canonical"));
+    assert_eq!(row.7, None, "only an edit tree carries an owner");
+
+    let scratch = f
+        .register(
+            "2026-05-01 00:00:00",
+            "/tmp/wp-checkout-classify",
+            "main",
+            None,
+            Some(session),
+        )
+        .unwrap();
+    let row = f.checkout_row(scratch).unwrap();
+    assert_eq!(
+        row.6.as_deref(),
+        Some("scratch"),
+        "an unrecognised path is the conservative role, not a guess"
+    );
+    assert_eq!(row.7, None);
+}
+
+/// The second registration of one path **updates in place**: same id,
+/// and `last_sync_at` survives.
+///
+/// This is the assertion upstream's own comment is a bug report for.
+/// The statement used to be `INSERT OR REPLACE`, which deletes the
+/// conflicting row and inserts a new one — so the id moved, which
+/// "silently reset last_sync_at to NULL because it isn't in the column
+/// list" and "orphaned every checkout_snapshots row pointing at the old
+/// checkout_id". 41 of 103 rows and 700 orphans by 2026-09-24.
+///
+/// So the test asserts three things that are one thing: the id is
+/// stable, the sync time is untouched, and a snapshot written against
+/// the old id is still reachable from the new one. A port that reached
+/// for `record_snapshot`'s DELETE + INSERT spelling here — the
+/// neighbouring writer, one table away — would fail all three.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn re_registering_a_tree_keeps_the_id_the_sync_time_and_the_snapshots() {
+    let mut f = fixture!("wp-checkout-upsert");
+    let (session, _) = f.session();
+    let path = "/home/t/.config/templedb/edit-workspaces/wp-checkout-upsert/agent-1";
+
+    let first = f
+        .register(
+            "2026-05-01 00:00:00",
+            path,
+            "main",
+            Some(templedb_db::CheckoutKind::Edit),
+            Some(session),
+        )
+        .unwrap();
+
+    // Two things only an already-registered checkout can have: a sync
+    // time, and a snapshot naming its id.
+    {
+        let mut tx = f.writer.transaction().unwrap();
+        tx.execute(
+            "UPDATE checkouts SET last_sync_at = '2026-05-02 00:00:00' WHERE id = $1",
+            &[&first],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    f.set("src/a.rs", "fn a() {}\n", None).unwrap();
+    let file_id = f.file_id("src/a.rs");
+    f.seed_snapshot(first, file_id, "h-a", 1, "2026-05-02 00:00:00");
+
+    let second = f
+        .register(
+            "2026-06-01 00:00:00",
+            path,
+            "release",
+            Some(templedb_db::CheckoutKind::Edit),
+            Some(session),
+        )
+        .unwrap();
+
+    assert_eq!(second, first, "DO UPDATE keeps the identity stable");
+    let row = f.checkout_row(first).unwrap();
+    assert_eq!(row.2.as_deref(), Some("release"), "branch_name is replaced");
+    assert_eq!(
+        row.3.as_deref(),
+        Some("2026-06-01 00:00:00"),
+        "and so is checkout_at, which is the sort key resolution reads"
+    );
+    assert_eq!(
+        row.4.as_deref(),
+        Some("2026-05-02 00:00:00"),
+        "last_sync_at is not in the column list, so the update cannot \
+         reach it — this is the column REPLACE reset to NULL"
+    );
+    assert_eq!(
+        f.snapshot(first, file_id).map(|s| s.1),
+        Some("h-a".to_string()),
+        "and the snapshot still names a checkout that exists"
+    );
+}
+
+/// A retired row is revived rather than duplicated, and that is
+/// `is_active = 1` in the update branch rather than `excluded.is_active`.
+///
+/// Worth its own test because the two spellings agree on every insert
+/// and differ on exactly this path: the INSERT supplies a literal `1`,
+/// so `excluded.is_active` would also be 1 — the distinction only
+/// shows up if someone later makes `is_active` a parameter.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn re_registering_a_retired_tree_revives_the_same_row() {
+    let mut f = fixture!("wp-checkout-revive");
+    let path = "/tmp/wp-checkout-revive";
+
+    let id = f
+        .register("2026-05-01 00:00:00", path, "main", None, None)
+        .unwrap();
+    assert_eq!(f.retire(id), 1);
+    assert_eq!(f.checkout_row(id).unwrap().5, Some(0));
+
+    let again = f
+        .register("2026-06-01 00:00:00", path, "main", None, None)
+        .unwrap();
+    assert_eq!(again, id);
+    assert_eq!(f.checkout_row(id).unwrap().5, Some(1));
+}
+
+/// A NULL owner does not erase an existing one, and a different session
+/// takes it over.
+///
+/// `COALESCE(excluded.session_id, checkouts.session_id)`, and upstream's
+/// comment says what it is for: "a NULL (no session) must not erase an
+/// existing owner, or an incidental materialise would orphan another
+/// agent's tree."
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn an_ownerless_re_registration_keeps_the_owner_and_a_named_one_takes_it() {
+    let mut f = fixture!("wp-checkout-owner");
+    let (first_session, _) = f.session();
+    let (second_session, _) = f.session();
+    let path = "/home/t/.config/templedb/edit-workspaces/wp-checkout-owner/agent-1";
+
+    let id = f
+        .register(
+            "2026-05-01 00:00:00",
+            path,
+            "main",
+            None,
+            Some(first_session),
+        )
+        .unwrap();
+    assert_eq!(f.checkout_row(id).unwrap().7, Some(first_session));
+
+    // No session: the COALESCE keeps the one that is there.
+    f.register("2026-05-02 00:00:00", path, "main", None, None)
+        .unwrap();
+    assert_eq!(
+        f.checkout_row(id).unwrap().7,
+        Some(first_session),
+        "a NULL owner must not orphan another agent's tree"
+    );
+
+    // A named session: ownership transfers, which is upstream's
+    // "re-checking out an edit workspace transfers ownership to the
+    // session doing it".
+    f.register(
+        "2026-05-03 00:00:00",
+        path,
+        "main",
+        None,
+        Some(second_session),
+    )
+    .unwrap();
+    assert_eq!(f.checkout_row(id).unwrap().7, Some(second_session));
+}
+
+/// Registering a canonical tree at a new path retires the old one, and
+/// re-registering the same path does not retire itself.
+///
+/// Migration 122's invariant, kept by construction rather than by luck.
+/// The second half is what the `checkout_path != ?` scope is for, and a
+/// port that dropped it would retire the row it is about to revive —
+/// which still ends with one active row, so only the *intermediate*
+/// state differs. Asserted through the final row's id instead: a
+/// self-retiring statement followed by the upsert leaves the same id
+/// active, so the observable difference is that the **other** row must
+/// survive untouched when it is a different project's business. Hence
+/// the third assertion.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_canonical_tree_at_a_new_path_retires_the_one_at_the_old_path() {
+    let mut f = fixture!("wp-checkout-canonical");
+    let old = "/home/t/.config/templedb/checkouts/wp-checkout-canonical";
+    let new = "/home/u/.config/templedb/checkouts/wp-checkout-canonical";
+
+    let first = f
+        .register("2026-05-01 00:00:00", old, "main", None, None)
+        .unwrap();
+    // An edit row at the same project, which the retirement must not
+    // touch: it is scoped `kind = 'canonical'`.
+    let edit = f
+        .register(
+            "2026-05-01 00:00:00",
+            "/home/t/.config/templedb/edit-workspaces/wp-checkout-canonical/a",
+            "main",
+            None,
+            None,
+        )
+        .unwrap();
+
+    let second = f
+        .register("2026-06-01 00:00:00", new, "main", None, None)
+        .unwrap();
+
+    assert_ne!(second, first, "a different path is a different row");
+    assert_eq!(
+        f.checkout_row(first).unwrap().5,
+        Some(0),
+        "the canonical row at the old path is retired, or \
+         checkouts_one_canonical would abort the insert"
+    );
+    assert_eq!(f.checkout_row(second).unwrap().5, Some(1));
+    assert_eq!(
+        f.checkout_row(edit).unwrap().5,
+        Some(1),
+        "and the edit row is left alone — the UPDATE is scoped by kind"
+    );
+
+    // Re-registering the path that is already canonical falls through
+    // to the upsert untouched: same id, still active.
+    let again = f
+        .register("2026-07-01 00:00:00", new, "main", None, None)
+        .unwrap();
+    assert_eq!(again, second);
+    assert_eq!(f.checkout_row(second).unwrap().5, Some(1));
+}
+
+/// A second *edit* tree for one session is refused by the index, and
+/// the refusal is upstream's behaviour rather than this port's choice.
+///
+/// `create_or_update`'s retirement statement is scoped
+/// `kind = 'canonical'`, so nothing clears the way for
+/// `checkouts_one_edit_per_session`. The row misses the
+/// `(project_id, checkout_path)` conflict target, reaches the INSERT,
+/// and violates the partial UNIQUE index. Upstream raises
+/// `sqlite3.IntegrityError`; here the engine raises and the transaction
+/// rolls back.
+///
+/// **Reproduced rather than fixed.** Retiring the colliding row would
+/// be a different write from upstream's on a state upstream treats as
+/// an error. Reported as an upstream finding instead; see the README.
+///
+/// The second half of the test is the way out, and it is why this is a
+/// defect rather than a dead end: `deactivate` on the first row lets
+/// the second registration through, because the index is partial on
+/// `is_active = 1`.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_second_edit_tree_for_one_session_is_refused_by_the_index() {
+    let mut f = fixture!("wp-checkout-two-edits");
+    let (session, _) = f.session();
+    let root = "/home/t/.config/templedb/edit-workspaces/wp-checkout-two-edits";
+
+    let first = f
+        .register(
+            "2026-05-01 00:00:00",
+            &format!("{root}/agent-1"),
+            "main",
+            None,
+            Some(session),
+        )
+        .unwrap();
+
+    let refused = f.register(
+        "2026-05-02 00:00:00",
+        &format!("{root}/agent-2"),
+        "main",
+        None,
+        Some(session),
+    );
+    let err = refused.expect_err("the partial UNIQUE index must refuse the second active edit row");
+    let text = format!("{err:#}");
+    assert!(
+        text.contains("checkouts_one_edit_per_session"),
+        "the failure must name the index that refused it, not just fail: {text}"
+    );
+
+    // Nothing landed, and the first row is untouched.
+    assert_eq!(f.checkout_row(first).unwrap().5, Some(1));
+
+    // And retiring the first one is the way through, because the index
+    // is partial on `is_active = 1`.
+    assert_eq!(f.retire(first), 1);
+    let second = f
+        .register(
+            "2026-05-03 00:00:00",
+            &format!("{root}/agent-2"),
+            "main",
+            None,
+            Some(session),
+        )
+        .unwrap();
+    assert_ne!(second, first);
+    assert_eq!(f.checkout_row(second).unwrap().7, Some(session));
+}
+
+/// `deactivate` retires the row and leaves the directory, the snapshots
+/// and every other column alone — and answers 0 for a row that is not
+/// there.
+///
+/// The "every other column" half is the point. Upstream's docstring
+/// chooses deactivation over deletion so that "the row stays the only
+/// record that the tree was ever checked out", which is only true if
+/// the UPDATE is the one column wide it claims to be.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn deactivating_a_checkout_touches_one_column_and_nothing_else() {
+    let mut f = fixture!("wp-checkout-deactivate");
+    let path = "/tmp/wp-checkout-deactivate";
+    let id = f
+        .register("2026-05-01 00:00:00", path, "release", None, None)
+        .unwrap();
+    f.set("src/a.rs", "fn a() {}\n", None).unwrap();
+    let file_id = f.file_id("src/a.rs");
+    f.seed_snapshot(id, file_id, "h-a", 1, "2026-05-02 00:00:00");
+
+    let before = f.checkout_row(id).unwrap();
+    assert_eq!(f.retire(id), 1);
+    let after = f.checkout_row(id).unwrap();
+
+    assert_eq!(after.5, Some(0));
+    assert_eq!(
+        (before.0, before.1, before.2, before.3, before.4, before.6, before.7),
+        (after.0, after.1, after.2, after.3, after.4, after.6, after.7),
+        "the other seven columns are the record that the tree existed"
+    );
+    assert_eq!(
+        f.snapshot(id, file_id).map(|s| s.1),
+        Some("h-a".to_string()),
+        "and the snapshots are not a retirement's business"
+    );
+
+    // Already retired, and never present. Not an error on either side:
+    // the prune's candidate query and this UPDATE are two statements.
+    assert_eq!(
+        f.retire(id),
+        1,
+        "an UPDATE that changes nothing still matches the row"
+    );
+    assert_eq!(f.retire(id + 10_000_000), 0);
+}
+
+/// `clear_snapshots` takes every snapshot for one checkout and none for
+/// another.
+///
+/// The second half is the whole test. The successor tree-layer document
+/// named the trap by name: `commit`'s fifth block deletes **one** file's
+/// snapshot with a raw two-column predicate and does not call this, so
+/// conflating the two "would delete a whole checkout's snapshot set on
+/// every commit that removes one file". Two checkouts here, so a
+/// predicate that lost its `checkout_id` scope fails rather than passes.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn clearing_snapshots_is_scoped_to_one_checkout() {
+    let mut f = fixture!("wp-checkout-clear");
+    let mine = f
+        .register(
+            "2026-05-01 00:00:00",
+            "/tmp/wp-clear-mine",
+            "main",
+            None,
+            None,
+        )
+        .unwrap();
+    let theirs = f
+        .register(
+            "2026-05-01 00:00:00",
+            "/tmp/wp-clear-theirs",
+            "main",
+            None,
+            None,
+        )
+        .unwrap();
+
+    f.set("src/a.rs", "fn a() {}\n", None).unwrap();
+    f.set("src/b.rs", "fn b() {}\n", None).unwrap();
+    let a = f.file_id("src/a.rs");
+    let b = f.file_id("src/b.rs");
+    f.seed_snapshot(mine, a, "h-a", 1, "2026-05-02 00:00:00");
+    f.seed_snapshot(mine, b, "h-b", 1, "2026-05-02 00:00:00");
+    f.seed_snapshot(theirs, a, "h-a", 1, "2026-05-02 00:00:00");
+    assert_eq!(f.snapshot_count(), 3);
+
+    assert_eq!(f.wipe_snapshots(mine), 2);
+    assert_eq!(f.snapshot_count(), 1);
+    assert_eq!(f.snapshot(mine, a), None);
+    assert_eq!(f.snapshot(mine, b), None);
+    assert_eq!(
+        f.snapshot(theirs, a).map(|s| s.1),
+        Some("h-a".to_string()),
+        "another checkout's baseline is not this one's to clear"
+    );
+
+    // The checkout row itself is not a snapshot.
+    assert!(f.checkout_row(mine).is_some());
+    // And a second call clears nothing rather than failing.
+    assert_eq!(f.wipe_snapshots(mine), 0);
+}
+
+/// `delete` removes the row and its snapshots, which is the live
+/// schema's CASCADE done with a statement.
+///
+/// The subset declares no FK on `checkout_snapshots.checkout_id` — the
+/// DDL says why — so the cascade is this port's two statements rather
+/// than the engine's. The orphan assertion is what makes that visible:
+/// upstream's 700 orphaned snapshot rows on 2026-09-24 are what
+/// happens when the two come apart.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn deleting_a_checkout_takes_its_snapshots_with_it() {
+    let mut f = fixture!("wp-checkout-delete");
+    let doomed = f
+        .register(
+            "2026-05-01 00:00:00",
+            "/tmp/wp-del-doomed",
+            "main",
+            None,
+            None,
+        )
+        .unwrap();
+    let kept = f
+        .register(
+            "2026-05-01 00:00:00",
+            "/tmp/wp-del-kept",
+            "main",
+            None,
+            None,
+        )
+        .unwrap();
+
+    f.set("src/a.rs", "fn a() {}\n", None).unwrap();
+    let a = f.file_id("src/a.rs");
+    f.seed_snapshot(doomed, a, "h-a", 1, "2026-05-02 00:00:00");
+    f.seed_snapshot(kept, a, "h-a", 1, "2026-05-02 00:00:00");
+
+    assert_eq!(f.drop_checkout(doomed), (1, 1));
+    assert_eq!(f.checkout_row(doomed), None);
+    assert_eq!(
+        f.snapshot_count(),
+        1,
+        "no orphan left pointing at a checkout_id that no longer exists"
+    );
+    assert!(f.checkout_row(kept).is_some());
+
+    // An id that is not there deletes nothing, in both tables.
+    assert_eq!(f.drop_checkout(doomed), (0, 0));
+}
+
+// ---------------------------------------------------------------------
+// Step 59 — the transaction as one unit of work
+// ---------------------------------------------------------------------
+//
+// The five blocks above each have their own tests and each runs on its
+// own transaction there, which is the right shape for a block. What
+// none of them can see is the ORDER, and two orderings in `tree_commit`
+// are load-bearing in ways neither Python's source nor this port's
+// makes obvious:
+//
+//   * the snapshot refresh reads `file_contents.version` and so has to
+//     run AFTER the per-file writers, or it records the version the
+//     tree was cut at -- which is the stale baseline it exists to
+//     replace, inverting upstream's own `CRITICAL` comment.
+//   * the metadata band is taken from the SCAN's total and not from the
+//     writers' `files_processed`.
+//
+// So these two run the whole body in one transaction, as the command
+// does, and assert across the blocks rather than inside one.
+
+/// The instant the step-59 commits land at.
+const WHOLE_INSTANT: &str = "2026-12-02 10:00:00";
+
+impl Fixture {
+    /// `tree_commit` -- all five blocks, one transaction, as
+    /// `commit_tree` in the CLI calls it.
+    fn tree_commit_whole(
+        &mut self,
+        workspace_dir: &str,
+        message: &str,
+        session: Option<templedb_db::SessionId>,
+        changes: &templedb_db::Changes,
+    ) -> anyhow::Result<templedb_db::TreeCommitted> {
+        let clock = Clock::at(WHOLE_INSTANT).unwrap();
+        let project_id = self.project_id;
+        let mut tx = self.writer.transaction()?;
+        let outcome = templedb_db::tree_commit(
+            &mut tx,
+            &clock,
+            project_id,
+            workspace_dir,
+            changes,
+            &templedb_db::TreeCommitOptions {
+                message,
+                author: "write-parity",
+                session,
+            },
+            &templedb_db::MetadataOptions::default(),
+        );
+        match outcome {
+            Ok(o) => {
+                tx.commit()?;
+                self.types
+                    .extend(o.files.file_types_registered.iter().cloned());
+                Ok(o)
+            }
+            Err(e) => {
+                drop(tx);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// One call writes the commit, its metadata, its three files and the
+/// tree's new baseline -- and the baseline holds the POST-bump version.
+///
+/// The version is the whole claim about ordering. `commit_modified_file`
+/// writes `version + 1`, so a refresh that ran before the writers would
+/// record the old number; the assertion compares the snapshot against
+/// what `file_contents` holds afterwards, which is the only value that
+/// stops `_detect_conflicts` accusing this commit on the next run.
+///
+/// The other two assertions are the composition: `impact_level` comes
+/// from `changes.total()` -- the scan's count, which upstream bands
+/// before any writer runs -- and the parent edge is the branch head the
+/// commit row read before advancing it.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn one_call_runs_the_five_blocks_and_the_baseline_holds_the_post_bump_version() {
+    let mut f = fixture!("wp-whole-commit");
+    let dir = "/tmp/wp-whole-commit-tree";
+    let checkout_id = f.checkout(dir);
+    let (_, session) = f.session();
+
+    // A commit to be the parent, so `parent_commit_id` is a row rather
+    // than a NULL.
+    let parent = f
+        .tree_commit("the parent", None, "2026-12-02 09:00:00")
+        .unwrap();
+
+    let before = f.set("src/live.rs", "fn before() {}\n", None).unwrap();
+    let mod_id = f.file_id("src/live.rs");
+    let doomed = f.set("src/gone.rs", "fn gone() {}\n", None).unwrap();
+    let del_id = f.file_id("src/gone.rs");
+    let seeded = f.content_version(mod_id).unwrap();
+    let doomed_version = f.content_version(del_id).unwrap();
+    f.seed_snapshot(
+        checkout_id,
+        mod_id,
+        &before.hash,
+        seeded,
+        "2026-01-01 00:00:00",
+    );
+    f.seed_snapshot(
+        checkout_id,
+        del_id,
+        &doomed.hash,
+        doomed_version,
+        "2026-01-01 00:00:00",
+    );
+
+    let changes = changes_of(
+        vec![text_change(
+            templedb_db::ChangeKind::Added,
+            "src/new.rs",
+            "fn new() {}\n",
+            None,
+            None,
+        )],
+        vec![text_change(
+            templedb_db::ChangeKind::Modified,
+            "src/live.rs",
+            "fn after() {}\n",
+            Some(mod_id),
+            Some(&before.hash),
+        )],
+        vec![deleted_change("src/gone.rs", del_id, Some(&doomed.hash))],
+    );
+
+    let out = f
+        .tree_commit_whole(
+            dir,
+            "step 59: the whole transaction",
+            Some(session),
+            &changes,
+        )
+        .unwrap();
+
+    // Block 1 and 2.
+    assert_eq!(out.row.parent_commit_id, Some(parent.commit_id));
+    assert!(out.row.session_head.is_some(), "the session was tagged");
+    // Block 3. Three changes is `low`, which is the band upstream
+    // computes from the scan rather than from the writers.
+    assert_eq!(out.metadata.impact_level, "low");
+    assert!(out.metadata_id > 0);
+    // Block 4.
+    assert_eq!(out.files.files_processed, 3);
+    // Block 5, and the ordering claim.
+    assert_eq!(out.snapshots.checkout_id, Some(checkout_id));
+    assert_eq!(
+        out.snapshots.recorded, 2,
+        "the addition and the modification"
+    );
+    assert_eq!(
+        out.snapshots.removed, 1,
+        "the deletion's baseline is dropped"
+    );
+
+    let add_id = out.files.files[0].file_id;
+    let (_, add_hash, add_version, _) = f.snapshot(checkout_id, add_id).expect("the addition's");
+    assert_eq!(add_version, f.content_version(add_id).unwrap());
+    assert_eq!(
+        add_hash,
+        changes.added[0].content.as_ref().unwrap().hash_sha256
+    );
+
+    let (_, mod_hash, mod_version, _) =
+        f.snapshot(checkout_id, mod_id).expect("the modification's");
+    assert_eq!(
+        mod_version,
+        f.content_version(mod_id).unwrap(),
+        "the baseline is level with the version the writer just bumped to, \
+         which only holds if the refresh ran after it"
+    );
+    assert!(
+        mod_version > seeded,
+        "and that version is strictly newer than the one the tree was cut at"
+    );
+    assert_eq!(
+        mod_hash,
+        changes.modified[0].content.as_ref().unwrap().hash_sha256
+    );
+    assert_eq!(f.snapshot(checkout_id, del_id), None);
+}
+
+/// A directory in no `checkouts` row commits and says so.
+///
+/// Upstream's `if checkout:` falls through and still reports success,
+/// which is live-reachable rather than defensive: this command takes an
+/// arbitrary path and only 34 of the 315 live rows are active. The
+/// claim here is that the whole body still succeeds and that the fact
+/// is REPORTED -- `checkout_id: None` is what the CLI turns into its
+/// "no snapshot baseline was written" note, and without it the two
+/// outcomes are indistinguishable from the tables afterwards.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn an_unregistered_directory_commits_and_records_no_baseline() {
+    let mut f = fixture!("wp-whole-nocheckout");
+    let before = f.set("src/live.rs", "fn before() {}\n", None).unwrap();
+    let mod_id = f.file_id("src/live.rs");
+
+    let changes = changes_of(
+        vec![],
+        vec![text_change(
+            templedb_db::ChangeKind::Modified,
+            "src/live.rs",
+            "fn after() {}\n",
+            Some(mod_id),
+            Some(&before.hash),
+        )],
+        vec![],
+    );
+
+    let out = f
+        .tree_commit_whole(
+            "/tmp/wp-whole-nocheckout-nowhere",
+            "step 59: nowhere to re-baseline",
+            None,
+            &changes,
+        )
+        .unwrap();
+
+    assert_eq!(out.files.files_processed, 1);
+    assert_eq!(out.snapshots.checkout_id, None);
+    assert_eq!(out.snapshots.recorded, 0);
+    assert_eq!(out.snapshots.removed, 0);
+    assert_eq!(f.snapshot_count(), 0, "nothing was baselined anywhere");
+    // No session was passed, so the commit lands already published --
+    // the state 1,745 of the 1,913 live commits hold.
+    assert!(out.row.session_head.is_none());
+}
+
+/// The `impact_level` band is a function of the **scan's** total.
+///
+/// Twenty-one changes is `medium` — upstream's bands are `> 50` high,
+/// `> 20` medium, else low — and that is the one claim in this block
+/// that a wrong argument can get wrong silently. Every other ordering
+/// in `tree_commit` is enforced by the signatures: the refresh takes a
+/// [`templedb_db::FilesWritten`] and the metadata takes a commit id, so
+/// a reordering does not compile. This one is free, so it is tested,
+/// and it is tested across a band boundary rather than below one —
+/// `changes.total()`, `added.len()` and `files_processed` are all equal
+/// here and all under 20 in every other test in this file, which is
+/// exactly the shape that would pass against the wrong one.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn the_metadata_band_comes_from_the_scans_total() {
+    let mut f = fixture!("wp-whole-band");
+    let before = f.set("src/live.rs", "fn before() {}\n", None).unwrap();
+    let mod_id = f.file_id("src/live.rs");
+
+    // One modification and twenty additions: 21 changes, so `medium`,
+    // and no single list reaches the boundary on its own.
+    let added: Vec<templedb_db::ScanChange> = (0..20)
+        .map(|i| {
+            text_change(
+                templedb_db::ChangeKind::Added,
+                &format!("src/add{i}.rs"),
+                &format!("fn add{i}() {{}}\n"),
+                None,
+                None,
+            )
+        })
+        .collect();
+    let changes = changes_of(
+        added,
+        vec![text_change(
+            templedb_db::ChangeKind::Modified,
+            "src/live.rs",
+            "fn after() {}\n",
+            Some(mod_id),
+            Some(&before.hash),
+        )],
+        vec![],
+    );
+    assert_eq!(changes.total(), 21);
+
+    let out = f
+        .tree_commit_whole(
+            "/tmp/wp-whole-band-nowhere",
+            "step 59: the band",
+            None,
+            &changes,
+        )
+        .unwrap();
+    assert_eq!(out.files.files_processed, 21);
+    assert_eq!(
+        out.metadata.impact_level, "medium",
+        "21 changes is `> 20`, which is upstream's middle band"
+    );
+    // And the row carries it, so this is a cross-read rather than a
+    // claim about the value the collector returned.
+    let row = f.metadata_row(out.row.commit_id).expect("the metadata row");
+    assert_eq!(row.4, Some("medium".to_string()));
 }

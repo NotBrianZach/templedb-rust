@@ -109,16 +109,34 @@ pub(crate) const TABLES: &[TableSpec] = &[
         key: &["id"],
         page: 2000,
     },
-    // Two of five columns, and the first table here that no query
-    // selects from directly: `search files` reaches it only through
-    // `files_with_types_view`'s INNER JOIN. Load order does not matter —
-    // nothing references it, deliberately, because the view's inner join
-    // is what a dangling `file_type_id` has to hit on *both* backends.
-    // See the Postgres DDL.
+    // **All five columns since 2026-11-19**, and it was two until then.
+    // It is still the only table here that no query selects from
+    // directly: `search files` reaches it through
+    // `files_with_types_view`'s INNER JOIN and nothing else names it.
+    // Load order does not matter — nothing references it, deliberately,
+    // because the view's inner join is what a dangling `file_type_id`
+    // has to hit on *both* backends. See the Postgres DDL.
+    //
+    // The three that arrived are the three `file retype --apply`
+    // *inserts*: `category` because it is `TEXT NOT NULL` with no
+    // default and Python writes the literal `'uncategorized'`,
+    // `description` because Python writes `'Auto-registered by file
+    // retype'` and that string is the only way to tell an
+    // auto-registered type from one migration 138 seeded, and
+    // `created_at` because the live column is `TEXT NOT NULL` too.
+    //
+    // So this is the second table in the subset to grow for a *writer*
+    // rather than a reader, and unlike `edit_intents` it went straight
+    // to completion rather than to "the columns the writer supplies".
+    // That is deliberate and it is this file's own history talking:
+    // `edit_intents` spent eighteen days with a projection comment
+    // claiming twelve of fourteen after the other two had landed, and
+    // the README's step 23 claimed three sites corrected when two were.
+    // A table at all of its columns has no count left to decay.
     TableSpec {
         name: "file_types",
-        columns: &["id", "type_name"],
-        types: &[Type::INT8, Type::TEXT],
+        columns: &["id", "type_name", "category", "description", "created_at"],
+        types: &[Type::INT8, Type::TEXT, Type::TEXT, Type::TEXT, Type::TEXT],
         key: &["id"],
         page: 2000,
     },
@@ -132,6 +150,12 @@ pub(crate) const TABLES: &[TableSpec] = &[
             // Also the join column of `files_with_types_view`, since
             // `search files` on 2026-11-17.
             "file_type_id",
+            // The pair `templedb commit <slug> <dir>` computes for an
+            // added file, since step 52. No reader on either side; see
+            // the DDL for why these two are carried and `updated_at` is
+            // not.
+            "file_name",
+            "component_name",
             "lines_of_code",
             "edit_mode",
         ],
@@ -141,6 +165,8 @@ pub(crate) const TABLES: &[TableSpec] = &[
             Type::TEXT,
             Type::TEXT,
             Type::INT8,
+            Type::TEXT,
+            Type::TEXT,
             Type::INT8,
             Type::TEXT,
         ],
@@ -155,8 +181,23 @@ pub(crate) const TABLES: &[TableSpec] = &[
             "content_blob",
             "content_type",
             "file_size_bytes",
+            // The blob-age discriminator's input, since 2026-11-23:
+            // `_scan_changes` compares it against
+            // `checkouts.checkout_at` to decide whether a missing file
+            // was ever in the tree. Six of the live table's sixteen
+            // columns now, and the first one here carried for a
+            // *filesystem* comparison rather than for something
+            // printed.
+            "created_at",
         ],
-        types: &[Type::TEXT, Type::TEXT, Type::BYTEA, Type::TEXT, Type::INT8],
+        types: &[
+            Type::TEXT,
+            Type::TEXT,
+            Type::BYTEA,
+            Type::TEXT,
+            Type::INT8,
+            Type::TEXT,
+        ],
         key: &["hash_sha256"],
         page: 200,
     },
@@ -207,14 +248,44 @@ pub(crate) const TABLES: &[TableSpec] = &[
     // dependency is not enforced.
     TableSpec {
         name: "vcs_sessions",
-        // Four columns of ten, and two readers rather than one.
-        // `session.rs` asks whether the id the caller named is still
-        // live, which is `id` and `ended_at`. `checkouts.rs` resolves
-        // TEMPLEDB_SESSION by name — and that is a read, where the name
-        // path `session.rs` declines is a write — which is `name` and
-        // `started_at`.
-        columns: &["id", "name", "started_at", "ended_at"],
-        types: &[Type::INT8, Type::TEXT, Type::TEXT, Type::TEXT],
+        // Five columns of ten, and **five** readers rather than one.
+        // Recounted 2026-12-05, because this comment said "three" and
+        // named two, which is the same shape of claim as a stale count
+        // and decays the same way — every module whose SQL names a
+        // column of this table, found by grepping for the table name
+        // rather than by remembering:
+        //
+        //   session.rs    id, ended_at         is the pinned id live
+        //   checkouts.rs  id, name, started_at TEMPLEDB_SESSION by name
+        //   vcs.rs        name                 `vcs diff --staged`'s
+        //                                      `Staged by:` line
+        //   edittree.rs   name, ended_at       the retired-edit-tree
+        //                                      query's LEFT JOIN
+        //   status.rs     name, author,        get_status's identity and
+        //                 ended_at             the `--all` grouping
+        //
+        // So `name` has four readers and not one, and `ended_at` three.
+        // Three of the five reach this table through a LEFT JOIN, which
+        // is why the grep rather than the memory: a join names the table
+        // somewhere other than its `FROM`. (`filemark.rs`, `filerm.rs`
+        // and `main.rs` mention `vcs_sessions` in prose only, and are
+        // not readers.) The boundary is unchanged by the recount — all
+        // five columns these readers want are carried — so this is a
+        // wrong justification for a right column list, which this
+        // repository has now recorded three times.
+        //
+        // `author` is the fifth column and arrived 2026-12-04 with
+        // `status::all_sessions_view`, the `vcs status --all` grouping,
+        // which interpolates it into each group's header line. The
+        // ordinary case of "follow the readers": a reader appeared, so
+        // the boundary moved. It is also the first column here carried
+        // for a read that is *only* a rendering — nothing branches on
+        // it — which is why it is a column and not a join: the
+        // alternative was leaving `--all` unported, and a grouping
+        // whose header says `None` where Python names a person is a
+        // divergence on stdout.
+        columns: &["id", "name", "started_at", "ended_at", "author"],
+        types: &[Type::INT8, Type::TEXT, Type::TEXT, Type::TEXT, Type::TEXT],
         key: &["id"],
         page: 2000,
     },
@@ -223,14 +294,23 @@ pub(crate) const TABLES: &[TableSpec] = &[
     // resolution expects "that session is gone" as an answer.
     TableSpec {
         name: "checkouts",
-        // Seven of nine. `branch_name` and `last_sync_at` are selected
-        // by Python's resolution query and read by neither purpose this
-        // port implements.
+        // Nine of nine since step 55. `branch_name` was the one left
+        // out — selected by Python's resolution query and read by
+        // neither purpose this port implements — and it is here because
+        // `create_or_update` names it in both halves of its upsert.
+        //
+        // So two of this table's nine columns are carried for writers
+        // and not for readers: `last_sync_at` since step 53
+        // (`update_sync_time`) and `branch_name` since step 55. That
+        // makes `checkouts` the first table in this subset completed by
+        // its writers rather than by its readers.
         columns: &[
             "id",
             "project_id",
             "checkout_path",
+            "branch_name",
             "checkout_at",
+            "last_sync_at",
             "is_active",
             "kind",
             "session_id",
@@ -240,9 +320,99 @@ pub(crate) const TABLES: &[TableSpec] = &[
             Type::INT8,
             Type::TEXT,
             Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
             Type::INT4,
             Type::TEXT,
             Type::INT8,
+        ],
+        key: &["id"],
+        page: 2000,
+    },
+    // After `checkouts`, which `checkout_id` references, and after
+    // `project_files`, which `file_id` does. The 24th table, arriving
+    // 2026-11-26 with `_detect_conflicts`.
+    //
+    // All six since step 53. `id` is the surrogate key and the
+    // pagination key; `checkout_id` and `file_id` are the predicate,
+    // which the live table declares `UNIQUE`; `content_hash` and
+    // `version` are the two columns the reader compares.
+    //
+    // `checked_out_at` was the subset's eighth select-and-discard — it
+    // is selected by `get_snapshot` and read by neither check — and it
+    // is here now because `record_snapshot` **writes** it, naming the
+    // column rather than leaving it to the live default. So it crossed
+    // from "selected and discarded" to "written", which no other column
+    // in this file has done.
+    //
+    // No FK on either reference, and for two different reasons.
+    // `checkout_id` would be safe — the live column CASCADEs from
+    // `checkouts`, which is mirrored above — but `file_id` would not:
+    // `vcs commit` hard-deletes a `project_files` row for a committed
+    // deletion, and nothing reaps the snapshot rows naming it, so an
+    // orphan is a state the live database reaches. Declaring one and
+    // not the other would make the load order look like a constraint
+    // where it is a convention, so neither is declared and the comment
+    // says why.
+    //
+    // Measured 2026-11-26: 112,118 rows across 278 checkouts, 0 with a
+    // NULL `content_hash` or `version`, `version` ranging 1 to 57.
+    // Re-measured 2026-11-29 with `checked_out_at`: 127,969 rows across
+    // 314 checkouts, 0 NULL in any of the three, `version` 1 to 66 with
+    // 97,957 of the rows at 1.
+    TableSpec {
+        name: "checkout_snapshots",
+        columns: &[
+            "id",
+            "checkout_id",
+            "file_id",
+            "content_hash",
+            "version",
+            "checked_out_at",
+        ],
+        types: &[
+            Type::INT8,
+            Type::INT8,
+            Type::INT8,
+            Type::TEXT,
+            Type::INT8,
+            Type::TEXT,
+        ],
+        key: &["id"],
+        page: 2000,
+    },
+    // The 27th table, step 70, at six of its live seven columns — the
+    // five `SyncManager.get_edit_session` selects plus `project_id` for
+    // the `WHERE`. `auto_commit` is the one left outside.
+    //
+    // **0 rows live**, measured 2026-12-13. The second new table in a
+    // row to arrive empty, and so the second whose copy the
+    // cross-backend digest cannot evidence: it compares 0 against 0.
+    // See the README's *Known gaps*.
+    //
+    // `page` is 2000 like its neighbours and the size is theoretical:
+    // `UNIQUE (project_id)` caps this table at one row per project, so
+    // 26 rows is its ceiling on the live fleet and a single page would
+    // do. Left at the file's default rather than tuned down, because
+    // the one table here with a non-default page size has a measured
+    // reason for it and this would have a guessed one.
+    TableSpec {
+        name: "edit_sessions",
+        columns: &[
+            "id",
+            "project_id",
+            "started_at",
+            "hostname",
+            "pid",
+            "reason",
+        ],
+        types: &[
+            Type::INT8,
+            Type::INT8,
+            Type::TEXT,
+            Type::TEXT,
+            Type::INT8,
+            Type::TEXT,
         ],
         key: &["id"],
         page: 2000,
@@ -288,6 +458,10 @@ pub(crate) const TABLES: &[TableSpec] = &[
             "file_path",
             "change_type",
             "content_hash",
+            // 118's other denormalised column, since step 52 — the one
+            // output of `record_file_change` that its caller's upsert
+            // does not overwrite. Also unread on both sides.
+            "old_content_hash",
             "file_size",
             "line_count",
         ],
@@ -298,8 +472,50 @@ pub(crate) const TABLES: &[TableSpec] = &[
             Type::TEXT,
             Type::TEXT,
             Type::TEXT,
+            Type::TEXT,
             Type::INT8,
             Type::INT8,
+        ],
+        key: &["id"],
+        page: 2000,
+    },
+    // After `vcs_commits`, `vcs_branches` and `vcs_sessions`, which its
+    // four reference columns point at — and all four FKs are declared
+    // here, which the DDL's comment argues against the precedent of
+    // `vcs_commits.session_id`.
+    //
+    // All six columns, which is unusual enough to say why: this table
+    // has no reader outside the block that writes it, so there is no
+    // follow-the-readers trim to make. `updated_at` is here for
+    // `mirror`'s own sake — the cross-backend digest compares it.
+    //
+    // Measured 2026-11-26: 77 rows, 68 distinct sessions over 8
+    // branches, 0 dangling in any reference column, 0 with a NULL
+    // `base_commit_id` where the column documents NULL for a session
+    // that forked from an empty branch. Remeasured 2026-12-14 by step
+    // 72, which is the step that stopped writing the wrong value: 116
+    // rows, 107 distinct sessions, still 8 branches, and **still 0
+    // NULL** — upstream's fix landed the same day, so the column's
+    // documented value has a writer and no row yet. The 116th row is
+    // the fix's own first: written 16:23:08 UTC with `base` one commit
+    // behind `head`, where the old seed wrote the two equal.
+    TableSpec {
+        name: "vcs_session_heads",
+        columns: &[
+            "id",
+            "session_id",
+            "branch_id",
+            "head_commit_id",
+            "base_commit_id",
+            "updated_at",
+        ],
+        types: &[
+            Type::INT8,
+            Type::INT8,
+            Type::INT8,
+            Type::INT8,
+            Type::INT8,
+            Type::TEXT,
         ],
         key: &["id"],
         page: 2000,
@@ -316,31 +532,78 @@ pub(crate) const TABLES: &[TableSpec] = &[
     },
     // After `vcs_commits`, which it references with a UNIQUE FK.
     //
-    // **Three columns of forty**, and that is not the usual
-    // follow-the-readers trim — it is the whole information content of
-    // the table. Measured 2026-10-24 over all 436 live rows: `intent`,
-    // `change_type`, `scope`, `tags`, `ai_tool`, `review_status` and
-    // `confidence_level` are non-NULL on ZERO rows, and `is_breaking`
-    // and `ai_assisted` are 0 on every one. They are reachable only
-    // through `commit --interactive` or an explicit flag, and nobody
-    // has ever passed one.
+    // **Twelve columns of twenty-eight**, and not the usual
+    // follow-the-readers trim: nothing reads this table anywhere in the
+    // port, so the rule is step 49's — carry what the writer writes.
+    // `treecommit::collect_commit_metadata` can reach nine fields and
+    // these are those nine plus the two keys and `created_at`.
     //
-    // The one column that is populated is **derived**:
-    // `_collect_commit_metadata` sets `impact_level` to `'high'` when
-    // `added + modified + deleted > 50`, `'medium'` above 20, else
-    // `'low'`. So the table is a bucketed file count, once per commit —
-    // 410 low, 18 medium, 8 high.
+    // This spec said **three columns of forty** until 2026-11-26, and
+    // the correction is the point rather than the width. The old
+    // comment claimed `intent`, `change_type`, `scope`, `tags`,
+    // `ai_tool`, `review_status` and `confidence_level` were non-NULL
+    // on ZERO rows — true when measured, over 436 rows, on 2026-10-24.
+    // **Re-measured over all 655 rows on 2026-11-26 it is false**: row
+    // 448 (commit 1482) carries `change_type = 'feature'`,
+    // `scope = 'zMothership2'` and `ai_tool = 'claude-code'`, landed
+    // through `templedb project commit`. One row in 655, and the
+    // four-column spec was dropping three of its values on every
+    // mirror — invisibly, because a column the digest does not compare
+    // cannot disagree. Forty was simply never the width.
     //
-    // Carried anyway rather than skipped, because the cross-backend
-    // digest should cover what the live database holds; what is *not*
-    // carried is 37 columns of unanimous NULL. This is the same shape as
-    // `vcs log`'s `files_changed` — a count computed and discarded —
-    // except here it is computed, bucketed, stored, and still read by
-    // nothing.
+    // So the width is now derived from the writer and not from a NULL
+    // census, which is the difference between a justification that can
+    // decay and one that cannot. See the README's *Prose counts go
+    // stale, and so do the measurements that justify a schema*.
+    //
+    // `impact_level` is still the column with content, and still
+    // **derived**: `_collect_commit_metadata` bands
+    // `added + modified + deleted` — `'high'` above 50, `'medium'`
+    // above 20, else `'low'`. Re-measured 2026-11-26: 627 low, 20
+    // medium, 8 high, **0 critical**. So the table is still mostly a
+    // bucketed file count read by nothing, the same shape as `vcs log`'s
+    // `files_changed` except stored; "mostly" is what replaced
+    // "entirely".
+    //
+    // `updated_at` stays out, which is the opposite call to
+    // `vcs_session_heads` one table down, and the difference is the
+    // writer: the port writes that column and does not write this one —
+    // neither implementation's INSERT names `vcs_commit_metadata`'s, so
+    // both let the live DEFAULT fill it and carrying it would compare
+    // two DEFAULTs. `created_at` is carried because the port does
+    // supply it.
     TableSpec {
         name: "vcs_commit_metadata",
-        columns: &["id", "commit_id", "impact_level", "created_at"],
-        types: &[Type::INT8, Type::INT8, Type::TEXT, Type::TEXT],
+        columns: &[
+            "id",
+            "commit_id",
+            "intent",
+            "change_type",
+            "scope",
+            "is_breaking",
+            "impact_level",
+            "ai_assisted",
+            "ai_tool",
+            "confidence_level",
+            "tags",
+            "created_at",
+        ],
+        types: &[
+            Type::INT8,
+            Type::INT8,
+            Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+            // `integer` in the subset, for convention 2's reason: these
+            // are SQLite's 1/0 and are carried as they are found.
+            Type::INT4,
+            Type::TEXT,
+            Type::INT4,
+            Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+        ],
         key: &["id"],
         page: 2000,
     },
@@ -443,6 +706,52 @@ pub(crate) const TABLES: &[TableSpec] = &[
             Type::TEXT,
             Type::INT8,
             Type::INT8,
+        ],
+        key: &["id"],
+        page: 2000,
+    },
+    // The 26th, 2026-12-13, and genuinely last of the VCS group — it
+    // references `projects` and nothing else in the subset, because the
+    // two branch columns carried are the denormalised *names* rather
+    // than the `_id` pair beside them live.
+    //
+    // Nine of twenty-three columns, for `status::active_merges` and
+    // `status::render_active_merges`. The table holds **0 rows of any
+    // status** live, so the copy is a copy of nothing and the
+    // cross-backend digest compares 0 against 0 — which is exactly the
+    // measurement steps 62 and 68 deferred this table on. It is here
+    // anyway because the alternative is a reader whose SQL names a
+    // table only one backend has, which this port does not allow, and
+    // because the digest being vacuous is a statement about today's
+    // rows rather than about the query. Step 69 evidences the read with
+    // generated rows on both engines instead; see the README.
+    //
+    // `page` is 2000 rather than 5000 by the convention the small
+    // tables here follow, and the number decides nothing: a single COPY
+    // of zero rows cannot page.
+    TableSpec {
+        name: "vcs_merges",
+        columns: &[
+            "id",
+            "project_id",
+            "source_branch",
+            "target_branch",
+            "status",
+            "author",
+            "conflict_count",
+            "auto_merged_count",
+            "started_at",
+        ],
+        types: &[
+            Type::INT8,
+            Type::INT8,
+            Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+            Type::INT8,
+            Type::INT8,
+            Type::TEXT,
         ],
         key: &["id"],
         page: 2000,
@@ -851,18 +1160,103 @@ pub fn mirror(src: &SqliteStore, dest_url: &str, create_schema: bool) -> Result<
 ///
 /// Kept beside [`TABLES`] rather than derived from it because being an
 /// identity column is a property of the DDL, not of the copy, and a
-/// table gains one only when a write path needs it. Six today; the
-/// list grows with the writer — `vcs_commits` and `vcs_file_states`
-/// joined it with `vcs commit-staged` and `vcs_working_state` with
-/// `file set`'s auto-stage, and missing one here is how a freshly
+/// table gains one only when a write path needs it. The list grows with
+/// the writer — `vcs_commits` and `vcs_file_states` joined it with
+/// `vcs commit-staged`, `vcs_working_state` with `file set`'s
+/// auto-stage, `file_types` with `file retype --apply`, and
+/// `vcs_session_heads`, `vcs_branches` and `vcs_commit_metadata` with
+/// `templedb commit <slug> <dir>`. Missing one here is how a freshly
 /// mirrored database hands out an id that already exists.
+///
+/// No count in this sentence. It said "Seven today" from 2026-11-19 to
+/// 2026-11-26, during which the list went to nine and then ten, and
+/// nothing failed — [`the_identity_tables_are_exactly_the_ones_the_ddl_declares`]
+/// checks the list against the DDL and neither against a number in
+/// prose. The list is directly below; a reader who needs the count can
+/// count it.
+///
+/// [`the_identity_tables_are_exactly_the_ones_the_ddl_declares`]: self::tests::the_identity_tables_are_exactly_the_ones_the_ddl_declares
 const IDENTITY_TABLES: &[&str] = &[
     "project_files",
+    // Joined 2026-11-19 with `file retype --apply`, whose create arm is
+    // the only insert in this port whose *key* is chosen by the
+    // classifier rather than by the caller. The id is never printed on
+    // either side, so a sequence a mirror left behind surfaces as a
+    // primary-key failure rather than as a wrong answer — the merciful
+    // half of this list's failure mode, and the reason it is still a
+    // hand-maintained list.
+    "file_types",
     "file_contents",
     "edit_intents",
     "vcs_commits",
     "vcs_file_states",
     "vcs_working_state",
+    // Joined 2026-11-26 with the commit row of
+    // `templedb commit <slug> <dir>`. The seed arm inserts one row per
+    // (session, branch) pair that has never committed before, and
+    // `UNIQUE (session_id, branch_id)` is what makes a sequence left
+    // behind by a mirror fail loudly here too: the second write of a
+    // fresh mirror would collide on the primary key before it could
+    // collide on the pair.
+    "vcs_session_heads",
+    // Joined the same day, through the same command and a path that
+    // does not look like a write: the commit row *resolves* a branch,
+    // and `get_or_create_branch`'s fallback half inserts one. Left off
+    // this list for one revision, and the engine's NOT NULL failure on
+    // `vcs_branches.id` is what found it — which is the loud-rather-
+    // than-silent property the DDL's comment claims for the whole list,
+    // observed rather than asserted.
+    "vcs_branches",
+    // Joined 2026-11-26 with step 50's metadata block, which is the one
+    // of this command's writers whose INSERT names no `id` and reads it
+    // back with `RETURNING`. Step 48 predicted this table would move
+    // here when the block landed and it did.
+    //
+    // This is the member of the list whose failure mode is the *least*
+    // merciful, which is worth stating where the DDL's comment claims
+    // the opposite for the whole list. `commit_id` is UNIQUE, so a
+    // sequence a mirror left behind collides on the primary key — loud,
+    // like the rest. But the live table's own id is reached by nothing:
+    // no reader anywhere, no FK pointing at it. So the one thing a
+    // collision here cannot do is produce a wrong *answer*, and the one
+    // thing it also cannot do is be noticed by the digest, which keys
+    // on `id` and would simply find a row missing on one side.
+    "vcs_commit_metadata",
+    // Joined 2026-11-29 with step 53's snapshot refresh, which the
+    // subset DDL predicted when this table arrived three days earlier
+    // for `_detect_conflicts` to read.
+    //
+    // The one entry here that is not "an INSERT that names no id".
+    // `record_snapshot` is an `INSERT OR REPLACE`, and REPLACE deletes
+    // the conflicting row and inserts a new one rather than updating it
+    // — so the id *changes*, and the identity is what hands out the new
+    // one. Measured against this DDL in SQLite: replacing the row at
+    // id 2 of {1,2,3} leaves {1,3,4}.
+    //
+    // Its failure mode under a stale sequence is the merciful kind.
+    // `UNIQUE (checkout_id, file_id)` is declared here, so a mirror
+    // that left the sequence behind collides on the primary key at the
+    // statement rather than producing a wrong answer — and unlike
+    // `vcs_commit_metadata` two entries up, this table's id is reached
+    // by the digest's own key, so a collision cannot hide there either.
+    "checkout_snapshots",
+    // Joined 2026-11-29 with step 55's `create_or_update`, which
+    // `write_parity.rs`'s own fixture helper predicted when step 53
+    // took the table above: "`checkouts.id` is not an identity column
+    // in the subset — only `checkout_snapshots` is, of this pair".
+    //
+    // Back to the ordinary reason, unlike its neighbour: the insert
+    // branch of an `ON CONFLICT DO UPDATE` names no id, and the update
+    // branch keeps the one the row already had. That stability is the
+    // point of the statement rather than a side effect of it — see the
+    // DDL, where upstream's 700 orphaned snapshot rows are the record
+    // of what the REPLACE spelling cost.
+    //
+    // Merciful failure mode, and for a sharper reason than most of this
+    // list: `UNIQUE (project_id, checkout_path)` is the conflict
+    // target, so a sequence a mirror left behind cannot even reach a
+    // wrong row — it collides on the primary key at the insert branch.
+    "checkouts",
 ];
 
 /// `setval` each identity sequence to the table's current `MAX(id)`.
@@ -1043,6 +1437,7 @@ mod tests {
             Value::Null,
             Value::Text("text".into()),
             Value::Int(13410),
+            Value::Text("2026-11-23 00:00:00".into()),
         ]);
         let escaped = escape_text_columns(&row, blobs_spec()).unwrap();
         let Value::Text(text) = &escaped[1] else {
@@ -1067,6 +1462,7 @@ mod tests {
             Value::Blob(vec![0x7f, 0x45, 0x00, 0x00]),
             Value::Text("application/octet-stream".into()),
             Value::Int(4),
+            Value::Text("2026-11-23 00:00:00".into()),
         ]);
         let escaped = escape_text_columns(&row, blobs_spec()).unwrap();
         assert_eq!(escaped[2], Value::Blob(vec![0x7f, 0x45, 0x00, 0x00]));
@@ -1084,6 +1480,7 @@ mod tests {
             Value::Null,
             Value::Text("text".into()),
             Value::Int(11),
+            Value::Text("2026-11-23 00:00:00".into()),
         ]);
         let escaped = escape_text_columns(&row, blobs_spec()).unwrap();
         for (i, v) in escaped.iter().enumerate() {
@@ -1106,6 +1503,11 @@ mod tests {
             Value::Null,
             Value::Text("ty\0pe".into()),
             Value::Int(1),
+            // `created_at` joined the spec on 2026-11-23, and this test
+            // is the one that notices: the rule has no exception list,
+            // so a NUL here has to be escaped too even though a
+            // `datetime('now')` default cannot produce one.
+            Value::Text("2026-11-23\u{0}00:00:00".into()),
         ]);
         let escaped = escape_text_columns(&row, spec).unwrap();
         for (i, v) in escaped.iter().enumerate() {
@@ -1289,6 +1691,21 @@ mod tests {
         before("projects", "edit_intents");
         before("vcs_commits", "vcs_file_states");
         before("entities", "relations");
+        // Neither reference is a declared FK — see the table's comment
+        // — so these two assert a convention rather than a constraint.
+        // Asserted anyway, because the file is meant to read in
+        // dependency order whether or not the dependency is enforced,
+        // which is the call `vcs_working_state` already made.
+        before("checkouts", "checkout_snapshots");
+        before("project_files", "checkout_snapshots");
+        // A declared FK, so this is the constraint and not a convention.
+        before("projects", "edit_sessions");
+        // All four of these *are* declared FKs, so these assert the
+        // constraint rather than a convention — a mirror run that copied
+        // the heads first would be refused by the engine.
+        before("vcs_sessions", "vcs_session_heads");
+        before("vcs_branches", "vcs_session_heads");
+        before("vcs_commits", "vcs_session_heads");
     }
 
     /// The round trip that matters, without a server: read the fixture

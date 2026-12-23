@@ -105,25 +105,7 @@ impl PgWriter {
     /// `not_found`, on the grounds that a second way to spell the
     /// default would invite drift.
     pub fn open() -> Result<PgWriter> {
-        match std::env::var(OPT_IN_ENV) {
-            Ok(v) if v == "1" => {}
-            _ => bail!(
-                "writes are opt-in: set {OPT_IN_ENV}=1 to enable them.\n\
-                 This port's write path is incomplete in ways the command \
-                 line does not show — see the README's *The first write* — \
-                 so it does not default on."
-            ),
-        }
-        let url = match std::env::var(WRITE_URL_ENV) {
-            Ok(v) if !v.trim().is_empty() => v,
-            _ => bail!(
-                "no write target: set {WRITE_URL_ENV} to a Postgres URL.\n\
-                 Deliberately not {}: that one names the read-parity target, \
-                 which only `mirror` may write — it opens with TRUNCATE.",
-                crate::conn::URL_ENV
-            ),
-        };
-        PgWriter::connect(url.trim())
+        PgWriter::connect(&write_target()?)
     }
 
     /// Begin a unit of work.
@@ -134,6 +116,57 @@ impl PgWriter {
     /// looks healthy and answers wrongly.
     pub fn transaction(&mut self) -> Result<postgres::Transaction<'_>> {
         self.client.transaction().context("opening a transaction")
+    }
+}
+
+/// The write target's URL, after the opt-in — the two refusals
+/// [`PgWriter::open`] used to make inline.
+///
+/// Split out for step 59, because `commit <slug> <dir>` is the first
+/// command here whose **reads** have to address the write target and
+/// cannot all be made inside the transaction. The decision half is
+/// `_scan_changes`, the mojibake baselines and `_detect_conflicts`, all
+/// of which take a [`Store`](crate::Store) and all of which Python runs
+/// *before* `with self.vcs_repo.transaction():` — so the port opens a
+/// second, read-only [`PgStore`](crate::PgStore) on this same URL and
+/// runs them there.
+///
+/// Reading the write target rather than the read target is the whole
+/// point, and it is `file set`'s rule applied to a scan instead of to a
+/// session: the scan hands `project_files.id`s to the per-file writers,
+/// so resolving them against one database and writing them into another
+/// is not an approximation, it is a different project's row ids. The
+/// two reads being in separate transactions is upstream's own shape and
+/// upstream's own window — `conflict.rs` already documents the
+/// `file set` that can land between the scan and the detector.
+///
+/// Both refusals are plain `bail!`, which `exit.rs` maps to
+/// [`USAGE`](crate::USAGE) — the default for anything with no `Coded` in
+/// its chain, and the right status for a caller doing something wrong
+/// rather than a database being unavailable. Not a new `Coded` variant:
+/// `exit.rs` deliberately offers only `not_found`, on the grounds that a
+/// second way to spell the default would invite drift.
+///
+/// Trimmed, because [`PgWriter::open`] trimmed before connecting and a
+/// second caller must not get the untrimmed string.
+pub fn write_target() -> Result<String> {
+    match std::env::var(OPT_IN_ENV) {
+        Ok(v) if v == "1" => {}
+        _ => bail!(
+            "writes are opt-in: set {OPT_IN_ENV}=1 to enable them.\n\
+             This port's write path is incomplete in ways the command \
+             line does not show — see the README's *The first write* — \
+             so it does not default on."
+        ),
+    }
+    match std::env::var(WRITE_URL_ENV) {
+        Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_string()),
+        _ => bail!(
+            "no write target: set {WRITE_URL_ENV} to a Postgres URL.\n\
+             Deliberately not {}: that one names the read-parity target, \
+             which only `mirror` may write — it opens with TRUNCATE.",
+            crate::conn::URL_ENV
+        ),
     }
 }
 
@@ -179,5 +212,29 @@ mod tests {
     #[test]
     fn the_write_url_is_not_the_read_url() {
         assert_ne!(WRITE_URL_ENV, crate::conn::URL_ENV);
+    }
+
+    /// `write_target` refuses on the same two conditions `open` does,
+    /// which is the property that makes the split safe: `commit`'s
+    /// decision half calls this one *first*, so a caller with no opt-in
+    /// is refused before a whole tree is walked rather than after.
+    ///
+    /// Same environment-reading shape as the test above, and for the
+    /// same reason.
+    #[test]
+    fn the_resolved_target_refuses_wherever_open_would() {
+        if std::env::var(OPT_IN_ENV).as_deref() == Ok("1") && std::env::var(WRITE_URL_ENV).is_ok() {
+            // Both set: then the two must agree that there is a target,
+            // which is the only claim available without connecting.
+            assert!(write_target().is_ok());
+            return;
+        }
+        let err = write_target().expect_err("should refuse without the opt-in");
+        assert_eq!(code_of(&err), USAGE);
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(OPT_IN_ENV) || msg.contains(WRITE_URL_ENV),
+            "{msg:?} should name the variable to set"
+        );
     }
 }

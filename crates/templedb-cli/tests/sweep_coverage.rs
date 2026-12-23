@@ -61,6 +61,16 @@ const UNSWEEPABLE: &[(&str, &str)] = &[
          a digest per table and exists to be compared against another run of itself.",
     ),
     (
+        "materialize",
+        "writes a tree, and Python has no `templedb materialize` to diff against — \
+         `materialize_from_db` is a service method with five unported callers. Both \
+         halves are verified elsewhere and neither is a stdout diff: the plan and \
+         the effect are pinned against CPython in tests/tree_parity.rs, the effect \
+         by materialising two trees in two HOMEs and comparing them entry for \
+         entry. Running it in the sweep would also write a directory mid-sweep, \
+         which is the `mirror` objection one layer out.",
+    ),
+    (
         "file set",
         "a write. The sweep is a diff of stdout over a shared input and the two \
          implementations write different databases, so there is no shared input. \
@@ -110,6 +120,32 @@ const UNSWEEPABLE: &[(&str, &str)] = &[
          here whose *refusals* differ from Python's by design: a moved base exits 4 \
          where Python merges, so even a sweep that could write would show a difference \
          on that row and the README argues why. Its flag surface is swept.",
+    ),
+    (
+        "commit",
+        "a write, for `file set`'s reason — the two implementations write different \
+         databases, so there is no shared input for a stdout diff. Its SUCCESS has no \
+         second route either: `intent create`'s and `file rm`'s stdout were measured \
+         against Python on a COPY of the live database, and this command cannot be, \
+         because a commit is not idempotent — the same invocation against the same copy \
+         twice produces two commits and two different hashes, and a hash is the whole of \
+         this port's stdout. So the verification is cross-read in write_parity.rs plus \
+         the decision half's byte-diff in tree_parity.rs, which is where `_scan_changes` \
+         and `_detect_conflicts` are pinned against CPython. Its flag surface IS swept, \
+         because the name is Python's.\n\
+         This entry said `no second route either` until step 61, which built one for the \
+         REFUSALS: tests/message_parity.rs runs both shipping binaries over fourteen \
+         `-m`/`-F` shapes with no database at all, because the message is resolved before \
+         anything opens. A refusal is idempotent where a commit is not, which is the \
+         property the older sentence missed. It is not a sweep row and could not be — a \
+         row is expanded unquoted, so the shell splits it on $IFS, and the argument the \
+         multi-line guard is a function of contains a newline.\n\
+         Step 64 added a FIFTH refusal to the tree_parity half, upstream's conflict gate, \
+         and it is the one refusal on this command the sweep cannot reach even in \
+         principle: the flag surface IS swept, so `--allow-conflicts` is compared on both \
+         sides, but 0 live `vcs_working_state` rows hold `state = 'conflict'` and the \
+         column has never held it, so no invocation against the live database can make \
+         either implementation refuse. Generated databases are the whole of the evidence.",
     ),
     (
         "intent create",
@@ -337,10 +373,18 @@ fn the_flag_surface_stage_covers_every_command_python_also_has() {
         "only {} flag commands parsed",
         flag_commands.len()
     );
-    // The three with no counterpart on the other side. `file set` is
+    // The four with no counterpart on the other side. `file set` is
     // NOT among them: its flags are compared and nine of them have
     // left the allow-list that way.
-    let no_counterpart = ["mirror", "state", "vcs commit-staged"];
+    //
+    // `materialize` joined on 2026-11-29 and is the one entry here that
+    // is not a port-only *concept*: upstream has the behaviour, as
+    // `materialize_from_db`, and simply never gave it a command. So the
+    // absence of a flag surface to compare is upstream's shape rather
+    // than this port's invention, which is worth distinguishing — if
+    // `templedb materialize` ever exists, this entry is wrong rather
+    // than merely stale.
+    let no_counterpart = ["mirror", "state", "vcs commit-staged", "materialize"];
 
     let mut missing = Vec::new();
     for leaf in leaf_commands() {

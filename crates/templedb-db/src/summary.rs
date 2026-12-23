@@ -239,9 +239,11 @@ pub fn ingest_adapters(store: &dyn Store) -> Result<Vec<AdapterRuns>> {
 
 /// The latest result per invariant check, newest first.
 ///
-/// # The one query in the port that cannot be written once
+/// # The query that used to say it could not be written once
 ///
-/// Python's is:
+/// Until step 74 this doc opened with *the one query in the port that
+/// cannot be written once*, and the thing it could not be written once
+/// as was Python's old text:
 ///
 /// ```sql
 /// SELECT check_name, status, MAX(ran_at) AS ran_at, issue_count
@@ -252,9 +254,9 @@ pub fn ingest_adapters(store: &dyn Store) -> Result<Vec<AdapterRuns>> {
 /// which is an error in Postgres (`42803`) and in standard SQL. It
 /// works on SQLite because of a documented extension: with exactly one
 /// `min()` or `max()` aggregate, the bare columns take their values
-/// **from the row that produced the extreme**. So it means "the status
-/// and issue count of each check's most recent run", and that is
-/// exactly what the pane needs.
+/// **from the row that produced the extreme**. So it meant "the status
+/// and issue count of each check's most recent run", and that is what
+/// the pane needs.
 ///
 /// The tempting repair — wrapping the bare columns in `MAX()` —
 /// compiles on both engines and is wrong: it would return the
@@ -262,25 +264,59 @@ pub fn ingest_adapters(store: &dyn Store) -> Result<Vec<AdapterRuns>> {
 /// today's data `violated` > `ok` would hide a check that has since
 /// started passing.
 ///
-/// So this is the second place in the crate where one question needs
-/// two SQL texts, after `search content`. The difference is written
-/// out here rather than hidden behind the placeholder rewriter,
-/// because `dialect.rs` exists for differences with no behavioural
-/// content and this one has plenty.
+/// # What the extension does not promise, and what it cost
 ///
-/// **A tie-break Python does not have.** `ORDER BY ran_at DESC` alone
-/// ties constantly here: one `doctor entities` run stamps every check
-/// within the same second, so 42 checks routinely share a timestamp
-/// and the planner picks their order. That matters because the pane
-/// prints only the first three problems, so *which three* is
-/// unspecified. `(ran_at DESC, check_name)` makes it a sequence. The
+/// **It says nothing about which row wins when the extreme is tied.**
+/// SQLite's documentation is explicit that the bare columns come from
+/// "one of" the rows holding the maximum, and `ran_at` has second
+/// granularity while a `doctor entities` pass writes ~55 rows inside
+/// one second. Upstream moved off that text for exactly this reason,
+/// to a window function with an `id DESC` tie-break, and this port's
+/// *Postgres* arm already carried the same tie-break while its SQLite
+/// arm did not — one row wide, invisible to the Python byte-diff
+/// (Python runs on SQLite only, so the sweep compares this engine's
+/// unspecified choice against upstream's specified one and agrees
+/// whenever the two coincide) and invisible to the cross-backend sweep
+/// (both arms return the same row whenever nothing is tied).
+///
+/// Step 73 named it as a known gap, read off the two sources, with
+/// live exposure measured at **0** — no `check_name` has two rows at
+/// its own maximum `ran_at`, twice over every row on 2026-12-15. Step
+/// 74's `doctor_parity.rs` is what turned a reading into a
+/// reproduction: five rows tied at one check's newest `ran_at`, and the
+/// reference printed `0 violated` where this port printed `1`, because
+/// SQLite handed back the lowest `id` and upstream asks for the
+/// highest. A pane that reports a check as failing when its latest
+/// result is `ok` is the same wrong answer the `MAX(status)` repair
+/// above would give, arrived at from the other direction.
+///
+/// So the SQLite arm is now upstream's own text, window function and
+/// all. The two arms remain two because Postgres's `DISTINCT ON` is
+/// already written, measured and swept; what is no longer true is that
+/// they *must* be two, and this heading says so rather than leaving the
+/// old claim standing.
+///
+/// **A tie-break Python does not have**, which is a second and
+/// different one. `ORDER BY ran_at DESC` alone ties constantly across
+/// *checks*: one `doctor entities` run stamps every check within the
+/// same second, so 42 checks routinely share a timestamp and the
+/// planner picks their order. That matters because the pane prints only
+/// the first three problems, so *which three* is unspecified.
+/// `(ran_at DESC, check_name)` makes it a sequence, on both arms. The
 /// same reasoning, and the same kind of divergence, as `entity trace`.
+/// It is deliberate and documented where the one above was a drift:
+/// upstream has no second key here at all, so this one is a divergence
+/// in the answer and the one above was the port disagreeing with
+/// itself.
 pub fn invariant_results(store: &dyn Store) -> Result<Vec<InvariantResult>> {
     let sql = match store.dialect() {
         Dialect::Sqlite => {
-            "SELECT check_name, status, MAX(ran_at) AS ran_at, issue_count
-               FROM invariant_checks
-              GROUP BY check_name
+            "SELECT check_name, status, ran_at, issue_count FROM (
+                 SELECT check_name, status, ran_at, issue_count,
+                        ROW_NUMBER() OVER (PARTITION BY check_name
+                                           ORDER BY ran_at DESC, id DESC) rn
+                   FROM invariant_checks)
+              WHERE rn = 1
               ORDER BY ran_at DESC, check_name"
         }
         Dialect::Postgres => {
@@ -321,6 +357,42 @@ pub fn invariant_results(store: &dyn Store) -> Result<Vec<InvariantResult>> {
 /// from the grouped row — `ORDER BY ran_at DESC LIMIT 1` — which is a
 /// second, independent "latest row" with its own untied ordering. Both
 /// are reproduced, the subquery with a tie-break added.
+///
+/// # `MAX(fm.last_deployed_at)` is a divergence, not a spelling
+///
+/// Stated here because `backend_parity.rs` measured it and because a
+/// silent divergence is the one outcome this port treats as a defect.
+/// The two expressions agree exactly when each `machine_name` is held by
+/// **one** `fleet_machines` row, and that is a property of the data
+/// rather than of the schema: the live table declares
+/// `UNIQUE(network_id, machine_name)`, so two networks may each run a
+/// `web1`. On such a name the two arms differ — measured 2026-12-17 on
+/// both real engines, two rows named `dup` deployed at `2026-01-01` and
+/// `2026-06-01` with two runs:
+///
+/// ```text
+/// arm                                   last_deployed_at
+/// sqlite, bare `fm.last_deployed_at`    2026-01-01 00:00:00
+/// postgres, `MAX(fm.last_deployed_at)`  2026-06-01 00:00:00
+/// ```
+///
+/// Live exposure is **0**: 6 `fleet_machines` rows over 6 distinct
+/// names, counted the same day, so no live or mirrored read can reach
+/// it and `sweep-pg`'s `fleet` pane agrees for free.
+///
+/// It is left as a divergence rather than closed, because the reference
+/// is unspecified on that input and so nothing faithful exists to close
+/// it to. SQLite's bare-column rule takes the value "from an input row
+/// which also contains the min/max", and the `LEFT JOIN` puts the
+/// maximum `rr.ran_at` in a row under *each* machine, so two rows carry
+/// it and SQLite documents the choice between them as arbitrary.
+/// Reversing the two ids moved the answer with them, which says the
+/// implementation picks the lowest rowid; a Postgres spelling of that —
+/// `(SELECT fm2.last_deployed_at … ORDER BY fm2.id LIMIT 1)` — would be
+/// pinning behaviour SQLite reserves the right to change, which is this
+/// port's rule against guarding unspecified behaviour pointed at its own
+/// SQL. So: the Postgres arm answers `MAX()`, the divergence is this
+/// paragraph, and it becomes a bug the day a live name is duplicated.
 pub fn fleet_reconciles(store: &dyn Store) -> Result<Vec<MachineReconcile>> {
     let sql = match store.dialect() {
         Dialect::Sqlite => {
@@ -369,14 +441,110 @@ pub fn fleet_reconciles(store: &dyn Store) -> Result<Vec<MachineReconcile>> {
 /// slug is extracted from a `File` entity's `external_ref` — which is
 /// `<slug>/<path>` — rather than joined, because the entity graph has
 /// no project id on it.
+///
+/// # A deliberate divergence: a U+0000 before the separator
+///
+/// `mirror` escapes *every* text column on the way into Postgres, not
+/// just `content_blobs.content_text`, so this arm reads `external_ref`
+/// in [`crate::pgtext`]'s encoding while the SQLite arm reads the raw
+/// text. For almost every shape that is transparent:
+/// [`crate::pgtext::escape`] emits only U+0001, `'0'` and `'1'` and
+/// passes every other character through, so it can neither introduce a
+/// `/` nor remove one, and `backend/pg.rs` unescapes every `text` value
+/// it reads including a computed one.
+///
+/// **It is not transparent when the ref holds a U+0000 before its first
+/// `/`, and the two arms there return different slugs.** The cause is
+/// not the encoding but SQLite, which does not agree with itself about
+/// whether a `text` value ends at an embedded NUL. Measured 2026-12-22
+/// on SQLite 3.53.3, over a column holding all ten bytes of
+/// `pr\0oj/a.rs`:
+///
+/// ```text
+/// hex(x)                    7072006F6A2F612E7273   (all ten, intact)
+/// length(x)                 2                      stops at the NUL
+/// instr(x, '/')             6                      scans past it
+/// hex(substr(x, 1, 6))      7072                   stops at the NUL
+/// hex(substr(x, 1, 100))    7072                   stops at the NUL
+/// ```
+///
+/// So `instr` measures the full string, `substr` then truncates at the
+/// NUL, and upstream's query — this text on SQLite — returns `pr`.
+/// Postgres has no such rule, so this arm returns `pr\0oj`: the slug
+/// the ref actually names.
+///
+/// The port **keeps that difference** rather than reproducing it, and
+/// this is the divergence being declared. Not because closing it is
+/// hard: the three-line expression that closes it is written out, with
+/// the table of shapes it was verified against, in the README under
+/// *`external_ref` again, and this divergence is kept*. No count is
+/// repeated here on purpose — a figure restated beside the code is the
+/// copy that goes stale. What rules it out is that it
+/// spells `E'\x010'` — [`crate::pgtext`]'s encoding — inside a SQL
+/// literal here, where nothing ties the two together and a change to
+/// the escape would break this query silently. `ESC`, `NUL_TAG` and
+/// `ESC_TAG` are private to that module on purpose. Live exposure of 0
+/// is what makes that trade affordable, not what makes it right.
+///
+/// Pinned as a divergence, not hidden, by
+/// `the_two_hygiene_arms_agree_except_where_a_nul_precedes_the_separator`
+/// — which names the two cases that differ as a *set*, so a third one
+/// appearing is a failure rather than a silent widening — and both arms
+/// are separately checked against their own rule, so neither side is
+/// free to drift.
+///
+/// The `ORDER BY slug` tie-break does *not* diverge, which is a
+/// separate property: SQLite compares raw bytes under `BINARY` and this
+/// cluster compares escaped bytes under `C`, and the encoding is
+/// order-preserving, so the two agree on which of `a\0b` and `a0b`
+/// sorts first. Pinned by `two-slugs-that-differ-at-an-escape`.
 pub fn hygiene(store: &dyn Store) -> Result<Vec<HygieneRow>> {
-    // `substr`/`instr` are SQLite spellings. Postgres has `substr` but
-    // calls the other one `strpos`, with the arguments the other way
-    // round, so this is a third dialect split — mechanical, unlike the
-    // two above, because the two expressions mean the same thing.
+    // `substr`/`instr` are SQLite spellings; Postgres has `substr` and
+    // calls the other one `strpos`. This comment used to add "with the
+    // arguments the other way round, so this is a third dialect split —
+    // mechanical, unlike the two above, because the two expressions mean
+    // the same thing". Measured 2026-12-22 on PostgreSQL 18.6 and SQLite
+    // 3.53.3, the first clause is simply false and the last one is true
+    // of the two *functions* and false of the two *expressions*:
+    //
+    //     instr('ab/cd', '/')  = 3     strpos('ab/cd', '/')  = 3
+    //     instr('/', 'ab/cd')  = 0     strpos('/', 'ab/cd')  = 0
+    //
+    // Same argument order, same 1-based result, same 0 for absent — so
+    // the split really is a spelling. What is not a spelling is what
+    // consumes that 0. `substr(x, 1, 0 - 1)` is a negative length, and
+    // the two engines do not agree about one:
+    //
+    //     sqlite    substr('abcd', 1, -1)  = ''  (no error)
+    //     postgres  substr('abcd', 1, -1)  → ERROR: negative substring
+    //                                        length not allowed
+    //
+    // A `File` entity whose `external_ref` holds no `/` therefore gives
+    // the SQLite arm an empty slug and aborts the Postgres arm's whole
+    // query — the `hygiene` pane of `summary` failing rather than
+    // differing. `GREATEST(…, 0)` clamps the length so Postgres returns
+    // SQLite's `''`, verified on all six shapes the expression can see
+    // in `backend_parity.rs`'s `hygiene` half.
+    //
+    // **The clamp is on the Postgres arm only, and deliberately.**
+    // Upstream's query is the SQLite text verbatim (`cli/commands/
+    // summary.py`, the `imports` CTE) and upstream runs on SQLite alone,
+    // so the empty slug is what Python computes and the faithful answer
+    // is to reproduce it rather than to reject the row on both arms.
+    // Clamping both arms would change nothing SQLite returns; it would
+    // just stop the SQLite text being Python's.
+    //
+    // Live exposure is 0: of 2,734 `File` entities on 2026-12-22, none
+    // has a `/`-free `external_ref`, because the ingester writes
+    // `<slug>/<path>`. That is a property of the writer, not a
+    // constraint the schema holds — `external_ref` is a plain nullable
+    // `TEXT` with no `CHECK` — so the clamp is not dead code, and the
+    // cross-backend sweep cannot reach it.
     let slug_expr = match store.dialect() {
         Dialect::Sqlite => "substr(fe.external_ref, 1, instr(fe.external_ref, '/') - 1)",
-        Dialect::Postgres => "substr(fe.external_ref, 1, strpos(fe.external_ref, '/') - 1)",
+        Dialect::Postgres => {
+            "substr(fe.external_ref, 1, GREATEST(strpos(fe.external_ref, '/') - 1, 0))"
+        }
     };
     let sql = format!(
         "WITH imports AS (
@@ -635,6 +803,45 @@ mod tests {
             .find(|r| r.check_name == "needs_python")
             .unwrap();
         assert!(dead.could_not_run() && !dead.violated());
+    }
+
+    /// A tie at one check's newest `ran_at` resolves to the highest
+    /// `id`, which is upstream's rule and was not this arm's.
+    ///
+    /// The regression test for step 74's fix. Before it, the SQLite arm
+    /// selected bare columns under a single `MAX(ran_at)` and SQLite
+    /// handed back whichever tied row it reached first — `id` 11 here,
+    /// so the pane reported a check as `7 issue(s)` whose latest result
+    /// is `ok`. The Postgres arm already ordered by `id DESC` and
+    /// returned the right row, which is why no cross-backend sweep saw
+    /// it either: the two arms agree on every input *except* a tie, and
+    /// the live table has never held one.
+    ///
+    /// Asserted on the issue count as well as the status, because four
+    /// of the five tied rows are `violated` and only the count
+    /// distinguishes them. A test checking `status == "ok"` alone would
+    /// be satisfied by the right answer and by nothing else here, but it
+    /// would not say *which* row had been chosen if the rule ever
+    /// changed to `id ASC`.
+    #[test]
+    fn a_tie_at_the_newest_run_resolves_to_the_highest_id() {
+        let c = testdb::fixture_with_tied_invariant_rows();
+        let rows = invariant_results(&c).unwrap();
+        let tied = rows.iter().find(|r| r.check_name == "tied_check").unwrap();
+        assert_eq!(tied.ran_at.as_deref(), Some("2026-10-18 09:00:00"));
+        assert_eq!(
+            (tied.status.as_str(), tied.issue_count),
+            ("ok", 0),
+            "the tie resolved to a row other than the highest id; the pane would \
+             report this check as failing when its latest result is a pass"
+        );
+        // One row per check and not six: the partition collapses the
+        // tie rather than letting duplicates through, which is the
+        // other half of what `WHERE rn = 1` has to do.
+        assert_eq!(
+            rows.iter().filter(|r| r.check_name == "tied_check").count(),
+            1
+        );
     }
 
     /// Newest first, and ties broken by name rather than by the

@@ -1,8 +1,8 @@
 //! `file retype` — re-run the classifier over recorded files and report
-//! what `project_files.file_type_id` gets wrong.
+//! what `project_files.file_type_id` gets wrong, and with `--apply`,
+//! correct it.
 //!
-//! The read half. `--apply` is **not** ported; see *The half that is
-//! not here* below, which is the one divergence this module has.
+//! Both halves, since 2026-11-19. The eighth write.
 //!
 //! # Why the dry form is the valuable half, and it is not a consolation
 //!
@@ -25,35 +25,120 @@
 //! stdout, so it goes in the parity sweep and is byte-diffed against
 //! Python on live data like a read.
 //!
-//! That is why the read half landed alone rather than waiting for the
-//! write: the classifier is the substance of the command, and the dry
-//! form is the only way to check 2,413 of its answers against Python at
-//! once.
+//! That is why the read half landed alone in step 36 rather than
+//! waiting for the write: the classifier is the substance of the
+//! command, and the dry form is the only way to check 2,413 of its
+//! answers against Python at once.
 //!
-//! # The half that is not here, and why the flag is absent rather than inert
+//! # `--apply`, and the two columns that were the blocker
 //!
-//! `--apply` resolves or creates a `file_types` row per target name and
-//! then issues one `UPDATE project_files SET file_type_id = ?,
-//! updated_at = datetime('now') WHERE id = ?` per change. It is not
-//! ported, and the blocker is the create arm rather than the update:
-//! `file_types.category` is `TEXT NOT NULL` with no default, and this
-//! port mirrors `file_types` at **two of five columns** — `id` and
-//! `type_name`. Python inserts `(type_name, 'uncategorized',
-//! 'Auto-registered by file retype')`. So a faithful insert needs the
-//! subset to grow two columns, which needs a `pg-reschema` and a full
-//! re-mirror, and an *unfaithful* one would write a row this port alone
-//! could read back.
+//! The write is two statements per change at most: a resolve-or-create
+//! of a `file_types` row for the target name, then
+//! `UPDATE project_files SET file_type_id = ? WHERE id = ?`. Step 36
+//! left it out and named the create arm as the blocker rather than the
+//! update, which was right. `file_types.category` is `TEXT NOT NULL`
+//! with no default; the subset carried that table at two of five
+//! columns; Python inserts `(type_name, 'uncategorized',
+//! 'Auto-registered by file retype')`. There is no faithful translation
+//! of that insert into a table without the column, and an unfaithful
+//! one writes a row only this port could read back.
 //!
-//! The flag is therefore **absent from the parser** rather than
-//! accepted and ignored, and that is a deliberate choice between two
-//! precedents this README already carries. `file set --no-fts` is
-//! accepted and ignored under the rule that a flag switching *off*
-//! behaviour the port does not have changes nothing. `--apply` is the
-//! opposite shape: it switches *on* the only behaviour that writes, so
-//! accepting it would mean `file retype --apply` exiting 0 having
-//! written nothing, which is the silent divergence this project treats
-//! as its one real defect. Refusing at the parser costs one
-//! `FLAGS_EXPECTED` entry and exits 2 loudly.
+//! So the step is a schema change that happens to end in a write.
+//! `file_types` is now at **all five columns** and is the subset's
+//! seventh identity table; see `mirror.rs` and the Postgres DDL for why
+//! it went to five rather than to the three the writer supplies.
+//!
+//! **The create arm is reachable and unreachable on live data at the
+//! same time, and the gap is one name.** Measured 2026-11-19 by driving
+//! CPython's `importer.scanner`: `FILE_TYPE_PATTERNS` plus
+//! [`GENERIC_TEXT_TYPE`] can return **164 distinct type names**, the
+//! live `file_types` holds **188 rows**, and exactly **one** classifier
+//! name has no row — `kubernetes`, from `k8s\.ya?ml$`, entry 112. Zero
+//! of the 2,798 live `project_files` paths classify as it. So
+//! `file retype --apply` against today's database performs 91 updates
+//! and 0 inserts, and the arm the whole schema change exists for fires
+//! the first time anyone records a file called `*k8s.yaml`.
+//!
+//! That is worth stating plainly rather than burying, because it cuts
+//! both ways: the expensive half of this step serves a branch nothing
+//! reaches today, *and* a port that skipped it would have been wrong on
+//! the first such file with no warning. The arm is therefore driven by
+//! a write test rather than by the sweep, which could not reach it.
+//!
+//! # One transaction, where Python runs ninety-one
+//!
+//! `BaseRepository.execute` takes `commit: bool = True` and Python's
+//! apply loop does not pass it, so **every `UPDATE` is its own
+//! transaction** and so is the `file_types` insert. This port runs the
+//! whole command in one, which is `--commit`'s divergence again —
+//! `set_file` and `commit_staged` in one transaction where Python runs
+//! two — and it is weaker here, which is worth being precise about.
+//!
+//! A half-finished `vcs commit` is a state the database should not hold.
+//! A half-finished retype is not: each row's `file_type_id` is correct
+//! or not independently of the others, and the command is idempotent, so
+//! re-running it finishes the job. Measured on a copy of the live
+//! database: a second `--apply` printed
+//! `Nothing to re-type (2423 active file(s) checked).` and exited 0. The
+//! one transaction is therefore a convenience rather than a repair, and
+//! it is taken because the alternative — ninety-one transactions through
+//! a handle that exists to hold one unit of work — would be new
+//! machinery for no gain.
+//!
+//! It does buy one thing that is not convenience. Python prints its
+//! report, then writes, then prints `Re-typed N file(s).`, and a failure
+//! inside the loop leaves the report on stdout, some rows written and no
+//! trailing line. This port keeps that stdout ordering exactly and rolls
+//! the writes back, so the trailing line is the only thing that claims
+//! anything and it is true when it appears.
+//!
+//! # `updated_at` is still not moved, and this is the writer that could
+//!
+//! Python's statement is `UPDATE project_files SET file_type_id = ?,
+//! updated_at = datetime('now') WHERE id = ?`. It is the **only**
+//! `project_files` writer in either implementation whose own statement
+//! names `updated_at` — `file set`'s un-delete and `file mark` both
+//! name one column and let the live trigger
+//! `update_project_files_updated_at` bump the second. So this is the one
+//! of the three whose fidelity needs no trigger reproduced, and the
+//! *Known gaps* entry about the column has been waiting since
+//! 2026-11-18 for exactly this step as its reason to move.
+//!
+//! It did not move, and the reason is the rule that entry already
+//! states: closing it for the newest writer and leaving the two
+//! month-old ones wrong is a worse state than three writers diverging
+//! identically and in writing. Doing it properly means
+//! `project_files.updated_at` into the subset *and* `fileset.rs` and
+//! `filemark.rs` both setting it, which is a second item. Measured on
+//! the copy so the size of the divergence is on record rather than
+//! assumed: Python's apply moved `updated_at` on 91 rows and this moves
+//! it on none.
+//!
+//! The one thing this step changes about that gap is that the
+//! re-mirror it was waiting for has now been paid for and spent
+//! elsewhere. Noted in *Known gaps*, where the next person deciding
+//! will look.
+//!
+//! # The project is resolved two different ways by one command
+//!
+//! The dry form matches the project fuzzily, which is Python's. The
+//! `--apply` form matches the **exact slug**, which is every other write
+//! in this port — and the seam is the flag.
+//!
+//! That is not a style choice and it is not avoidable here. The reader
+//! and the writer point at different databases: the dry form reads the
+//! parity mirror or the live SQLite file, and the write goes to the
+//! Postgres scratch. A fuzzy resolution on the read side would score a
+//! name against one database and stamp the resulting id into another.
+//! `intent create` recorded the same forcing in step 31; this is the
+//! first command where both resolutions live side by side, so the
+//! argument the README has been making about scope — the exact-slug rule
+//! exists because a mis-resolved *write* overwrites a file — is visible
+//! in one command's two code paths instead of across two commands.
+//!
+//! `--from-type` needs no such split: it is compared against a column
+//! rather than resolved, so the same string means the same thing on both
+//! sides of the flag.
 //!
 //! # One deliberate divergence: `ORDER BY pf.id`
 //!
@@ -122,6 +207,7 @@
 use anyhow::{Context, Result};
 
 use crate::classify::{classify_path, is_ignored_path, GENERIC_TEXT_TYPE};
+use crate::dialect::Dialect;
 use crate::store::Store;
 use crate::value::Value;
 
@@ -182,12 +268,26 @@ pub struct RetypeProposal {
     pub unresolved: usize,
 }
 
-/// Read every active row the filter admits and ask the classifier about
-/// each one.
+/// One row of the proposal query, in the four columns it selects.
 ///
-/// Pure read: no clock, no session, no transaction. The one thing it
-/// does that Python's does not is order the rows.
-pub fn propose(store: &dyn Store, filter: &RetypeFilter<'_>) -> Result<RetypeProposal> {
+/// A named tuple rather than a struct because its whole purpose is to
+/// be the handover between two row representations: [`propose`] gets
+/// [`crate::value::Row`]s out of a [`Store`] and
+/// [`propose_in_tx`] gets `postgres::Row`s out of a transaction, and
+/// [`walk`] must see the same thing either way. The alternative was a
+/// second copy of the row walk, which is the drift `store.rs` argues
+/// against for queries and which applies at least as strongly to the
+/// 30 lines that decide what a change *is*.
+type Considered = (i64, String, String, Option<String>);
+
+/// The proposal query and its parameters, in SQLite's `?N` dialect.
+///
+/// One copy, two callers. `store.rs`'s argument for the narrow trait is
+/// that two copies of a query drift and a drift between backends is the
+/// bug class this port exists to catch; the same reasoning makes a
+/// second copy of *this* query — the one deciding which rows a write
+/// touches — the worst available place to put one.
+fn proposal_sql(filter: &RetypeFilter<'_>) -> (String, Vec<Value>) {
     // Python's `where, params = "1=1", []` and two appends, kept as a
     // clause list for `doctor history`'s reason: a nullable predicate
     // on `pf.project_id` cannot use `idx_project_files_project_id`,
@@ -213,21 +313,21 @@ pub fn propose(store: &dyn Store, filter: &RetypeFilter<'_>) -> Result<RetypePro
           ORDER BY pf.id",
         clauses.join(" AND ")
     );
+    (sql, params)
+}
 
-    let rows = store
-        .query(&sql, &params)
-        .context("reading active files to re-type")?;
-
+/// Ask the classifier about every row the query returned.
+///
+/// Python's loop, and the one part of this command that is neither SQL
+/// nor formatting. `checked` is `len(rows)` — counted from the rows
+/// handed in rather than from anything this function decides, because
+/// Python's denominator includes the debris its numerator excludes.
+fn walk(rows: Vec<Considered>) -> RetypeProposal {
     let mut proposal = RetypeProposal {
         checked: rows.len(),
         ..Default::default()
     };
-    for row in &rows {
-        let file_id = row.get_i64(0)?;
-        let file_path = row.get_string(1)?;
-        let slug = row.get_string(2)?;
-        let current = row.get_opt_string(3)?;
-
+    for (file_id, file_path, slug, current) in rows {
         // A path the scanner would now refuse has no right type. Say so
         // instead of assigning one — Python's comment is that these are
         // debris recorded before the filter existed, and giving them a
@@ -256,7 +356,223 @@ pub fn propose(store: &dyn Store, filter: &RetypeFilter<'_>) -> Result<RetypePro
             to: want,
         });
     }
-    Ok(proposal)
+    proposal
+}
+
+/// Read every active row the filter admits and ask the classifier about
+/// each one.
+///
+/// Pure read: no clock, no session, no transaction. The one thing it
+/// does that Python's does not is order the rows.
+pub fn propose(store: &dyn Store, filter: &RetypeFilter<'_>) -> Result<RetypeProposal> {
+    let (sql, params) = proposal_sql(filter);
+    let rows = store
+        .query(&sql, &params)
+        .context("reading active files to re-type")?;
+    let considered = rows
+        .iter()
+        .map(|row| {
+            Ok((
+                row.get_i64(0)?,
+                row.get_string(1)?,
+                row.get_string(2)?,
+                row.get_opt_string(3)?,
+            ))
+        })
+        .collect::<Result<Vec<Considered>>>()?;
+    Ok(walk(considered))
+}
+
+/// The same proposal, read inside the write transaction.
+///
+/// `--apply` cannot use [`propose`] and the reason is not convenience:
+/// the read handle and the write handle point at *different databases*
+/// — the parity mirror or the live SQLite file on one side, the
+/// Postgres scratch on the other. A proposal computed against the
+/// reader and applied to the writer would update rows chosen from
+/// another database's contents, which is a worse failure than any this
+/// command could have had before, because its own report would have
+/// described the rows it did not touch.
+///
+/// So the write path re-reads. The SQL is the *same string* through
+/// [`proposal_sql`], translated by [`Dialect::Postgres`] exactly as
+/// [`crate::PgStore`] would translate it, and the rows go through the
+/// same [`walk`]. What differs is one `bind` call and four `get`s,
+/// which is the smallest surface the two paths can share without
+/// putting a transaction behind `&dyn Store` — the thing `store.rs` and
+/// `writer.rs` both decline to do.
+pub fn propose_in_tx(
+    tx: &mut postgres::Transaction<'_>,
+    filter: &RetypeFilter<'_>,
+) -> Result<RetypeProposal> {
+    let (sql, params) = proposal_sql(filter);
+    let translated = Dialect::Postgres.bind(&sql)?;
+    let bound: Vec<&(dyn postgres::types::ToSql + Sync)> = params
+        .iter()
+        .map(|v| v as &(dyn postgres::types::ToSql + Sync))
+        .collect();
+    let rows = tx
+        .query(translated.as_str(), &bound)
+        .context("reading active files to re-type")?;
+    let considered: Vec<Considered> = rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    Ok(walk(considered))
+}
+
+/// The `category` Python gives a type it had to invent.
+///
+/// A literal in its `INSERT`, and the one value in this command that is
+/// neither read from the database nor derived from a path. Nine
+/// categories exist live — `infrastructure` (93 rows), `backend` (29),
+/// `database` (22) and six more — and **none of them is this one**,
+/// measured 2026-11-19 over all 188 rows. So a row carrying it is a row
+/// this command minted, on either side.
+pub const AUTO_CATEGORY: &str = "uncategorized";
+
+/// The `description` Python gives the same row.
+///
+/// Carried rather than left NULL because it is the only thing that
+/// distinguishes an auto-registered type from one migration 138 seeded,
+/// and because `description` is non-NULL on all 188 live rows — a NULL
+/// there would itself be a signature, just a less legible one.
+pub const AUTO_DESCRIPTION: &str = "Auto-registered by file retype";
+
+/// What an `--apply` run did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// Python's `written`, which is what the trailing line reports.
+    ///
+    /// Equal to `changes.len()` in this port on every input, because
+    /// the one branch that makes Python's differ is unreachable; see
+    /// [`resolve_or_create_type`].
+    pub written: usize,
+    /// `(type_name, file_types.id)` for every row the create arm
+    /// inserted, in first-encounter order.
+    ///
+    /// Python keeps no equivalent — its `type_ids` cache does not record
+    /// which entries it created — and this is not printed either. It
+    /// exists because the create arm is unreachable on live data, so a
+    /// test is the only thing that can observe it, and a test that had
+    /// to query `file_types` to find out would be checking a different
+    /// claim from the one the command makes.
+    pub created: Vec<(String, i64)>,
+}
+
+/// Resolve `name` to a `file_types.id`, creating the row if it is
+/// absent.
+///
+/// Python's `type_id` closure, which is three statements and a cache:
+/// `SELECT`, then `INSERT OR IGNORE` and `SELECT` again if the first
+/// found nothing. This is the same three with the middle one carrying
+/// `RETURNING id`, so the common create case costs two round trips
+/// instead of three and the *reachability* of each branch is unchanged.
+///
+/// `ON CONFLICT (type_name) DO NOTHING` is `INSERT OR IGNORE`'s
+/// translation and it is narrower on purpose. `OR IGNORE` swallows any
+/// constraint violation; naming the one unique index means a future NOT
+/// NULL failure here is an error rather than a silently skipped row.
+/// Today there is nothing else to violate — `category` is supplied,
+/// `description` and `created_at` are supplied, and `id` comes from the
+/// identity.
+///
+/// **Python's `tid is None` branch is unreachable on both sides and is
+/// not reproduced as a skip.** Over there a `None` would warn, `continue`
+/// and leave `written` short of `len(changes)`; it can only arise if the
+/// insert was ignored and the row still is not there, and `type_name`'s
+/// unique index is the only constraint `OR IGNORE` can swallow. The
+/// `DO NOTHING` arm here is reachable — another transaction inserting
+/// the same name concurrently — and the second `SELECT` resolves it
+/// under READ COMMITTED, which is this connection's isolation. If both
+/// miss, this errors and the transaction rolls back rather than
+/// reporting a count that skipped a row.
+fn resolve_or_create_type(
+    tx: &mut postgres::Transaction<'_>,
+    now: &str,
+    name: &str,
+    created: &mut Vec<(String, i64)>,
+) -> Result<i64> {
+    if let Some(row) = tx
+        .query_opt("SELECT id FROM file_types WHERE type_name = $1", &[&name])
+        .context("looking up a file type by name")?
+    {
+        return Ok(row.get(0));
+    }
+    // Python's comment on this closure is worth keeping in the port,
+    // because it is the whole reason the command exists: "Never falls
+    // back to an arbitrary row — that fallback is the bug this command
+    // exists to repair." `_get_file_type_id` used to take
+    // `SELECT id FROM file_types LIMIT 1`.
+    if let Some(row) = tx
+        .query_opt(
+            "INSERT INTO file_types (type_name, category, description, created_at)
+                  VALUES ($1, $2, $3, $4)
+             ON CONFLICT (type_name) DO NOTHING
+               RETURNING id",
+            &[&name, &AUTO_CATEGORY, &AUTO_DESCRIPTION, &now],
+        )
+        .context("registering a file type the classifier named")?
+    {
+        let id: i64 = row.get(0);
+        created.push((name.to_string(), id));
+        return Ok(id);
+    }
+    // The conflict arm: somebody else inserted it between the two
+    // statements. Python's second `SELECT`, reached for the reason its
+    // `INSERT OR IGNORE` exists rather than as a formality.
+    let row = tx
+        .query_opt("SELECT id FROM file_types WHERE type_name = $1", &[&name])
+        .context("looking up a file type by name")?;
+    match row {
+        Some(row) => Ok(row.get(0)),
+        None => anyhow::bail!(
+            "could not resolve or create the file type {name:?}: the INSERT reported a \
+             conflict on `type_name` and no row with that name exists.\n\
+             \x20 Python warns and skips the file here, leaving its `Re-typed N` short \
+             of the changes it listed; this transaction is rolled back instead."
+        ),
+    }
+}
+
+/// Write the proposal.
+///
+/// Takes the changes rather than the filter, so that the caller can
+/// print Python's report between the read and the write — which is
+/// Python's own stdout ordering and the reason this is not folded into
+/// [`propose_in_tx`].
+///
+/// One statement per change, which is Python's, with `updated_at`
+/// omitted — see the module header, which is the only place in this port
+/// where a column Python's statement *names* is deliberately left out.
+/// The cache is Python's `type_ids`: a target name resolves once however
+/// many paths move to it, which on live data means 25 lookups for 91
+/// updates.
+pub fn apply_changes(
+    tx: &mut postgres::Transaction<'_>,
+    clock: &crate::clock::Clock,
+    changes: &[Change],
+) -> Result<Applied> {
+    let now = clock.now_timestamp();
+    let mut ids: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    let mut applied = Applied::default();
+    for change in changes {
+        let type_id = match ids.get(change.to) {
+            Some(id) => *id,
+            None => {
+                let id = resolve_or_create_type(tx, &now, change.to, &mut applied.created)?;
+                ids.insert(change.to, id);
+                id
+            }
+        };
+        tx.execute(
+            "UPDATE project_files SET file_type_id = $1 WHERE id = $2",
+            &[&type_id, &change.file_id],
+        )
+        .with_context(|| format!("re-typing {}/{}", change.slug, change.file_path))?;
+        applied.written += 1;
+    }
+    Ok(applied)
 }
 
 /// How many kinds of change the renderer prints before it summarises
@@ -389,10 +705,46 @@ pub fn render(proposal: &RetypeProposal) -> Vec<String> {
 ///
 /// Separate from [`render`] rather than appended to it, because Python
 /// prints it only when there *are* changes — the `not changes` branch
-/// returns before reaching it — and because `--apply` would replace it
-/// with `Re-typed N file(s).` A renderer that owned both would have to
-/// take a flag for a half of the command this port does not have.
+/// returns before reaching it — and because `--apply` replaces it with
+/// [`retyped_line`]. A renderer that owned both would take a flag it
+/// could do nothing with except choose between two trailing strings.
 pub const DRY_RUN_NOTICE: &str = "Dry run. Re-run with --apply to write these.";
+
+/// `--apply`'s trailing line, which replaces [`DRY_RUN_NOTICE`].
+///
+/// Measured against Python byte for byte on 2026-11-19 by step 31's
+/// technique — `TEMPLEDB_PATH` pointed at a `.backup` copy of the live
+/// 487 MB SQLite file, so a write's *output* is diffable even though its
+/// effect is not. The two runs that produced it:
+///
+/// ```text
+///   9 path(s) the classifier cannot name at all would become 'text_file'.
+///
+/// Re-typed 91 file(s).
+/// ```
+///
+/// and, with the create arm made reachable by inserting one
+/// `deploy/app-k8s.yaml` row:
+///
+/// ```text
+///       1  api_route -> kubernetes
+///
+/// Re-typed 1 file(s).
+/// ```
+///
+/// Both exited 0 with empty stderr. Three things a line written from
+/// `print(f"\nRe-typed {written} file(s).")` gets wrong and the
+/// measurement settles: the blank line belongs to **this** `print`
+/// rather than to a preceding one, the noun is pluralised as `file(s)`
+/// and not by count, and the number is `written` rather than
+/// `len(changes)` — identical in this port and not over there.
+///
+/// The blank line is the caller's, like the dry notice's, so that both
+/// trailing forms are one string and the `println!()` above them is one
+/// line of CLI code rather than two.
+pub fn retyped_line(written: usize) -> String {
+    format!("Re-typed {written} file(s).")
+}
 
 #[cfg(test)]
 mod tests {
@@ -614,5 +966,114 @@ mod tests {
             DRY_RUN_NOTICE,
             "Dry run. Re-run with --apply to write these."
         );
+    }
+
+    /// The two trailing lines Python measured, and they are not each
+    /// other.
+    ///
+    /// Both bytes come from running Python against a copy of the live
+    /// database on 2026-11-19 — 91 changes unfiltered, and 1 with a
+    /// `*k8s.yaml` row inserted to reach the create arm. The `file(s)`
+    /// is literal on both: Python does not pluralise by count, so
+    /// `Re-typed 1 file(s).` is the measured string rather than a
+    /// near-miss.
+    #[test]
+    fn the_apply_line_is_pythons_measured_bytes() {
+        assert_eq!(retyped_line(91), "Re-typed 91 file(s).");
+        assert_eq!(retyped_line(1), "Re-typed 1 file(s).");
+        // Zero is unreachable through the command — Python's
+        // `not changes` branch returns before the apply loop — and the
+        // string is still the one `written = 0` would produce, because
+        // nothing here branches on the count.
+        assert_eq!(retyped_line(0), "Re-typed 0 file(s).");
+        // Neither trailing form carries its own blank line; the caller
+        // prints Python's `\n` for both.
+        assert!(!retyped_line(1).starts_with('\n'));
+        assert!(!DRY_RUN_NOTICE.starts_with('\n'));
+        assert_ne!(retyped_line(1), DRY_RUN_NOTICE);
+    }
+
+    /// The two literals the create arm writes, which are Python's and
+    /// are the signature of a row this command minted.
+    ///
+    /// Asserted as bytes because they are the only values in the
+    /// command that come from neither the database nor a path, so
+    /// nothing else in the system would disagree with a typo in them.
+    #[test]
+    fn the_auto_registered_row_carries_pythons_two_literals() {
+        assert_eq!(AUTO_CATEGORY, "uncategorized");
+        assert_eq!(AUTO_DESCRIPTION, "Auto-registered by file retype");
+        // Measured over all 188 live `file_types` rows: nine categories
+        // and none of them this one. A row holding it was minted here.
+        assert!(!AUTO_CATEGORY.is_empty());
+    }
+
+    /// The write path's query is the read path's query, character for
+    /// character.
+    ///
+    /// The one property that makes `--apply` trustworthy: its report and
+    /// its `UPDATE`s are chosen by the same `SELECT`. A second copy of
+    /// this SQL could pass every other test in this file while touching
+    /// a different set of rows from the one it printed.
+    ///
+    /// Compared through [`Dialect`] both ways rather than by calling
+    /// [`proposal_sql`] twice, so that the placeholder rewrite is
+    /// included in the claim — that rewrite is the only thing the two
+    /// paths do differently to the string.
+    #[test]
+    fn both_paths_run_one_query() {
+        for filter in [
+            RetypeFilter::default(),
+            RetypeFilter {
+                project_id: Some(20),
+                from_type: None,
+            },
+            RetypeFilter {
+                project_id: Some(20),
+                from_type: Some("ansible_inventory"),
+            },
+            RetypeFilter {
+                project_id: None,
+                from_type: Some("api_route"),
+            },
+        ] {
+            let (sql, params) = proposal_sql(&filter);
+            assert_eq!(Dialect::Sqlite.bind(&sql).unwrap(), sql);
+            let pg = Dialect::Postgres.bind(&sql).unwrap();
+            // Every parameter is numbered and reachable, which is what
+            // the Postgres path needs and what a hand-built clause list
+            // is easiest to get wrong.
+            for n in 1..=params.len() {
+                assert!(pg.contains(&format!("${n}")), "{pg}");
+            }
+            assert!(!pg.contains('?'), "{pg}");
+            // `ORDER BY pf.id` is the module header's divergence and it
+            // decides which rows `--apply` writes, not only how the
+            // report reads.
+            assert!(sql.trim_end().ends_with("ORDER BY pf.id"), "{sql}");
+        }
+    }
+
+    /// The filter builds its clauses in parameter order, and the
+    /// `--from-type` one is an inner condition on the `LEFT JOIN`ed
+    /// column.
+    ///
+    /// Python's, and reproduced: moving it into the `ON` would be the
+    /// tidier query and would change which rows the write touches.
+    #[test]
+    fn from_type_stays_in_the_where_clause() {
+        let (sql, params) = proposal_sql(&RetypeFilter {
+            project_id: Some(7),
+            from_type: Some("api_route"),
+        });
+        assert_eq!(params.len(), 2);
+        assert!(sql.contains("pf.project_id = ?1"), "{sql}");
+        assert!(sql.contains("ft.type_name = ?2"), "{sql}");
+        assert!(sql.contains("LEFT JOIN file_types ft ON ft.id = pf.file_type_id"));
+        // In the WHERE, after the join, which is where it drops a
+        // dangling or NULL `file_type_id` silently.
+        let on = sql.find("ON ft.id").unwrap();
+        let cond = sql.find("ft.type_name = ?2").unwrap();
+        assert!(cond > on, "the type filter must sit after the join");
     }
 }

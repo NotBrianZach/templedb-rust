@@ -150,6 +150,98 @@ pub fn current_hash(store: &dyn Store, slug: &str, path: &str) -> Result<Option<
     row.map(|r| r.get_string(0)).transpose()
 }
 
+/// One row of `get_files_for_project(include_content=False)`.
+///
+/// Python's projection is seven columns and `_scan_changes` reads three
+/// of them. Six are here, which is a deliberate middle: this is
+/// `FileRepository`'s shared read rather than `_scan_changes`'s private
+/// query, so trimming it to the three that one caller uses would make
+/// the next caller re-widen it — and the three it does use are then
+/// visible as a choice instead of as the query's whole content.
+///
+/// **`file_name` is the seventh and is not here**, because
+/// `project_files.file_name` is not in the mirrored subset and nothing
+/// in this port reads it. Carrying a column so that a projection could
+/// be complete is the one move the subset's own rule forbids: the
+/// boundary follows the readers. Noted rather than silently dropped,
+/// because "six of seven" is the kind of count this README has watched
+/// decay — and here the missing one is named in the type's own doc
+/// instead of in a paragraph somewhere else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedFile {
+    /// `pf.id`, aliased `file_id` by the query.
+    pub file_id: i64,
+    pub file_path: String,
+    /// `COALESCE(fc.line_count, pf.lines_of_code)`.
+    ///
+    /// The two are **different measurements of the same bytes** and the
+    /// alias hides it: `fc.line_count` is `file set`'s
+    /// `count('\n') + 1` and `pf.lines_of_code` is the importer's
+    /// `len(splitlines())`, which differ by one for any content ending
+    /// in a newline — 2,223 of 2,351 current text blobs. Upstream's
+    /// docstring explains at length that the fallback column is *stale*
+    /// and does not say that it is also a different question. See
+    /// `tree::count_lines`.
+    pub lines_of_code: Option<i64>,
+    pub edit_mode: Option<String>,
+    /// `fc.content_hash`, or `None` for a **path-only** row.
+    ///
+    /// The `LEFT JOIN` is the whole reason `_scan_changes` is careful:
+    /// `include_content=True` INNER joins, so a tracked row with no
+    /// current content is invisible to the materializer and visible
+    /// here. A file that was never written to a workspace cannot have
+    /// been deleted from it, and recording the absence as a deletion is
+    /// how `woofs_projects` lost 8 files on 2026-10-07.
+    pub content_hash: Option<String>,
+    pub version: Option<i64>,
+}
+
+/// `FileRepository.get_files_for_project(project_id, include_content=False)`.
+///
+/// Every active file of one project, ordered by `file_path`. The
+/// ordering is Python's and is load-bearing twice over: it decides the
+/// order of `scan_changes`'s `deleted` list, and it is a sort on text,
+/// so it is byte order under SQLite's BINARY collation and under the
+/// subset's `COLLATE "C"` — the two backends agree by the schema
+/// convention rather than by luck.
+///
+/// Keyed on `project_id` rather than on a slug, unlike every other read
+/// in this module. That is Python's signature and it is not cosmetic:
+/// the one caller is a *commit*, which has already resolved its project
+/// and must not resolve it a second time against a possibly fuzzy name.
+pub fn tracked_files(store: &dyn Store, project_id: i64) -> Result<Vec<TrackedFile>> {
+    let rows = store
+        .query(
+            "SELECT pf.id,
+                    pf.file_path,
+                    COALESCE(fc.line_count, pf.lines_of_code),
+                    pf.edit_mode,
+                    fc.content_hash,
+                    fc.version
+               FROM project_files pf
+          LEFT JOIN file_contents fc
+                 ON fc.file_id = pf.id AND fc.is_current = 1
+              WHERE pf.project_id = ?1
+                AND pf.status = 'active'
+              ORDER BY pf.file_path",
+            &[Value::from(project_id)],
+        )
+        .context("listing a project's tracked files")?;
+
+    rows.iter()
+        .map(|r| {
+            Ok(TrackedFile {
+                file_id: r.get_i64(0)?,
+                file_path: r.get_string(1)?,
+                lines_of_code: r.get_opt_i64(2)?,
+                edit_mode: r.get_opt_string(3)?,
+                content_hash: r.get_opt_string(4)?,
+                version: r.get_opt_i64(5)?,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use crate::testdb;

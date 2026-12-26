@@ -477,6 +477,14 @@ fn the_walk_finds_every_schema_the_port_declares() {
         // upstream reaches that column only when `get_active_branch`
         // returns nothing.
         "templedb-cli/tests/gate_parity.rs",
+        // Step 88's checkout-resolution oracle, added the day it landed.
+        // Its `checkouts` declaration is the one in this list that has
+        // to be a subset in *both* directions at once: nine columns
+        // because upstream's `resolve` selects nine and a missing one is
+        // the `OperationalError` cascade this file's header warns about,
+        // and two of those nine relaxed from the live `NOT NULL` because
+        // its subject is a NULL the live table cannot store.
+        "templedb-db/tests/checkout_parity.rs",
     ] {
         assert!(
             by_file.contains_key(expected),

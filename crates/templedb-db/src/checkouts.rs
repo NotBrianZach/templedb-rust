@@ -210,13 +210,46 @@ pub enum Purpose {
 /// provisioning in the same second is an ordinary event rather than an
 /// exotic one — and when it happens Python picks arbitrarily between
 /// two trees that may hold different bytes.
+///
+/// # `NULLS LAST`, which is a reproduction and not a change
+///
+/// Added in step 87, and it closes the gap step 44 opened from one
+/// query over. `checkout_at` is nullable in the mirrored subset — it is
+/// the sort key and needs no `NOT NULL` — and the sort is `DESC`, which
+/// is the shape the two engines answer oppositely. Measured 2026-12-24
+/// over this predicate and this table, two unowned `edit` rows for one
+/// project, ids 900001 dated and 900002 with no date:
+///
+/// ```text
+/// engine                            ORDER BY                    ids
+/// CPython sqlite3 3.51.2, bare      checkout_at DESC, id DESC   900001, 900002
+/// CPython sqlite3 3.51.2            + NULLS LAST                900001, 900002
+/// PostgreSQL 18.6, bare             checkout_at DESC, id DESC   900002, 900001
+/// PostgreSQL 18.6                   + NULLS LAST                900001, 900002
+/// ```
+///
+/// A no-op on SQLite and the fix on Postgres, which is what makes
+/// spelling it a reproduction: Python runs on SQLite only, so the first
+/// line *is* Python's answer and the last lands exactly on it.
+///
+/// **It is not the order of a listing.** [`resolve`] takes `[0]` of
+/// whichever bucket it filtered into, so the row this puts first is the
+/// directory a command reads. The reference was run rather than reasoned
+/// about — `CheckoutRepository.resolve` over a generated database
+/// holding those two rows returned the *dated* tree for all three
+/// purposes — and before this clause the Postgres arm returned the other
+/// one for all three. Live exposure is still **0**: 0 rows have a NULL
+/// or blank `checkout_at`, re-measured 2026-12-24, and the live column
+/// is `TEXT NOT NULL DEFAULT (datetime('now'))`. The seventh case table
+/// in `backend_parity.rs` is what holds it, over the NULL the live
+/// database cannot store.
 pub fn active(store: &dyn Store, project_id: i64) -> Result<Vec<Checkout>> {
     let rows = store
         .query(
             "SELECT id, checkout_path, kind, session_id
                FROM checkouts
               WHERE project_id = ?1 AND is_active = 1
-              ORDER BY checkout_at DESC, id DESC",
+              ORDER BY checkout_at DESC NULLS LAST, id DESC",
             &[Value::from(project_id)],
         )
         .context("listing a project's checkouts")?;

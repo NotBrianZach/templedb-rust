@@ -314,10 +314,12 @@ message-oracle:
 #
 # **A red here is upstream moving, not this port regressing.** The roster
 # is a hand-written restatement of upstream's list — this port runs none
-# of the 55 checks, so it has nothing to derive one from — and the names
+# of the checks, so it has nothing to derive one from — and the names
 # change as checks are written and retired. Of the six distinct revisions
 # of `cli/commands/entity.py` installed on 2026-12-15, the newest carries
-# 55 and the next carries 51, and they differ in six names.
+# 55 and the next carries 51, and they differ in six names. It happened:
+# this recipe went red on 2026-12-23 over a check upstream wrote that
+# same day, which is step 83.
 # The remedy is to copy the new list into
 # `crates/templedb-db/src/doctor.rs` and to say in the README what the
 # pane now prints; the assertion message says so too.
@@ -327,8 +329,27 @@ message-oracle:
 # that reached for a store fails here instead of opening the live one.
 # `TEMPLEDB_SESSION` and `TEMPLEDB_SESSION_ID` are removed per
 # invocation, which is `status-oracle`'s precaution for its reason.
+#
+# **Since step 84 this recipe also diffs the two classifications**, not
+# just the two rosters. `services/verification_service.py` declares, per
+# check name, whether its incremental verifier can reuse a verdict and
+# why; `doctor::CHECK_SUBSTRATES` classifies the same names by what
+# substrate each reads. The arm asserts the three directions in which a
+# disagreement would mean this port is wrong — `E` is exactly upstream's
+# `reads-code`, `D` is contained in `reads-host`, and no `A` is either —
+# and records the two where neither side is wrong. It does **not**
+# assert the partitions are equal, because they answer different
+# questions: reuse against portability. So a red here is still upstream
+# moving, and now there are two ways for it to move.
+#
+# Every number in this comment block is unchecked, like every number in
+# this file — `gate_counts.rs` reads recipe names and dependencies and
+# never comments, which step 77 found the hard way and step 83 found
+# again. The per-bucket counts are in the README, where a guard reads
+# them against the constant.
 
-# The invariant roster vs CPython's own check list (needs `templedb` on PATH).
+# The invariant roster and the check classification vs CPython's own
+# (needs `templedb` on PATH).
 roster-oracle:
     cargo test -p templedb-db --test roster_parity -- --ignored --nocapture
 
@@ -349,8 +370,14 @@ roster-oracle:
 # `classify_parity` and `tree_parity`'s shape, not the two
 # binary-against-binary targets'. Kept as its own recipe rather than a
 # fifth line inside `oracle` because `oracle`'s fourth line is the
-# 1,580-second `tree_parity` run, and a nine-second check that could
-# fail has no business waiting behind it.
+# 1,580-second `tree_parity` run, and a check that could
+# fail has no business waiting behind it. That sentence said "a
+# nine-second check" until 2026-12-25, when step 88 re-timed this
+# recipe at 25.39 / 25.79 / 26.21 s over three consecutive runs with
+# nothing to rebuild -- the figure grew with the target, as every number
+# in this file does and as nothing in this file checks. Restated with
+# no numeral rather than a bigger one: what the sentence is for is the
+# two orders of magnitude, and that does not decay.
 #
 # Writes nothing it did not create: every arm builds its own database
 # under a `scratch::claim`ed root, and one arm's reference
@@ -363,6 +390,41 @@ roster-oracle:
 # `get_status` + `vcs status --all` vs CPython's VCSService on generated databases.
 status-oracle:
     cargo test -p templedb-db --test status_parity -- --ignored --nocapture
+
+# Which directory a command reads, against CPython's own
+# `CheckoutRepository.resolve`, over seventeen generated SQLite databases
+# with real directories on disk. Step 88's harness, and the target step
+# 87 nominated in so many words.
+#
+# In `oracle`'s family for `status-oracle`'s reason: the reference is
+# CPython importing the `templedb` package through the launcher's own
+# PYTHONPATH, not the shipping binary. Its own recipe rather than a line
+# inside `oracle`, for `status-oracle`'s reason too -- `oracle`'s last
+# line is the 1,580-second `tree_parity` run and a few-second check that
+# could fail has no business waiting behind it.
+#
+# Before `status-oracle`: it is the cheaper of the two and needs strictly
+# less -- three tables against ten, and no `--refresh` write anywhere in
+# it. One of its arms is cheaper still and is the reason the ordering
+# matters at all. `upstreams_resolution_query_is_the_one_this_port_ports`
+# starts one interpreter, opens no database, and compares
+# `checkouts::active`'s clause against the one it finds in
+# `CheckoutRepository.resolve`'s own source. A red there is upstream
+# moving, exactly as `roster-oracle`'s is, and it explains a red in the
+# two comparison arms beside it rather than leaving them to report a byte
+# diff.
+#
+# Writes nothing it did not create: every arm builds its case
+# directories and its database under a `scratch::claim`ed root keyed on
+# the arm as well as the case. `TEMPLEDB_SESSION` and
+# `TEMPLEDB_SESSION_ID` are *set or removed* per case rather than
+# inherited -- three cases are about what those variables do, so a
+# developer's exported session would be answering a different question
+# from the one the case asks.
+
+# `CheckoutRepository.resolve` vs CPython on generated databases (needs `templedb` on PATH).
+checkout-oracle:
+    cargo test -p templedb-db --test checkout_parity -- --ignored --nocapture
 
 # `commit`'s conflict gate through BOTH shipping binaries, over five
 # generated fixtures. Step 66's harness, and the only target here that
@@ -413,8 +475,42 @@ sweep-regress OLDBIN: build
 build:
     cargo build --release
 
+# The recipe *A finished step can exist only in an edit workspace* has
+# asked for since 2026-11-29, and the register's own closing sentence is
+# its specification: "a check whose subject is the pair -- is every
+# DB-tracked file in this tree identical to the database's copy, and if
+# not, which way does the drift point".
+#
+# The two moments it answers a question are before the first edit of a
+# step and after the commit. Run it then, and treat `points ahead` on a
+# tree you have not edited as the register's state.
+#
+# Deliberately NOT in `check`, and not for cost -- this project's whole
+# tree, under a second. No file count here: the commit that landed this
+# recipe moved it from 79 to 80, which is a shorter half-life than the
+# comment. A tree in the middle of a step is *supposed* to be
+# ahead of the database, so a gate stage that went red on drift would be
+# red for the whole middle of every step. Upstream has already run that
+# experiment: `_warn_if_behind` fired on nearly every command's
+# resolution path, and its own docstring records the result -- "a
+# warning that fires on a current tree teaches the reader to discount
+# it, and it was duly discounted". What the gate does check about this
+# command is that it exists and is exempted with a reason, in
+# tests/sweep_coverage.rs, and that the renderer's judgement layer
+# behaves, in drift_view.rs's unit tests.
+#
+# Defaults to this project and this directory, which is the question a
+# reader standing in a workspace has. Both are overridable because
+# `classify_edit_tree` takes a project and a path and filters on
+# neither `kind` nor session -- which is the whole difference from
+# `admin checkout-gc`, the only other caller.
+
+# Tree against database, per file, with the direction named.
+drift PROJECT='templedb-rust' DIR='.': build
+    ./target/release/templedb-rs drift {{PROJECT}} {{DIR}}
+
 # Everything that needs SQLite and Python but not Postgres.
-check: fmt-check lint test schema-check roster-oracle message-oracle staged-oracle doctor-oracle status-oracle oracle sweep
+check: fmt-check lint test schema-check roster-oracle message-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
 
 # Only the half `nix flake check` can run without a live database.
 check-hermetic:
@@ -467,7 +563,7 @@ check-hermetic:
 # question is already answered here, by the step that can fix it.
 # Keep `pg-check` for the question it is actually for: "is the mirror
 # I am about to read by hand still a copy?"
-check-all: fmt-check lint test schema-check roster-oracle message-oracle staged-oracle doctor-oracle status-oracle gate-oracle oracle sweep sweep-pg-fresh backend-test write-test
+check-all: fmt-check lint test schema-check roster-oracle message-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle oracle sweep sweep-pg-fresh backend-test write-test
 
 # --- Postgres ---------------------------------------------------------
 #
@@ -723,16 +819,24 @@ write-test:
 # reads the join.
 #
 # Before `write-test` rather than after, which is this file's
-# cheapest-first rule. Re-measured 2026-12-22 with nothing to rebuild on
-# either side, five consecutive runs of the thirteen tests:
-# 1.47 / 1.47 / 1.47 / 1.52 / 1.47 s, against `write-test` at 4-6 s over
-# three. Step 82's two tests added about 0.19 s to step 81's eleven at
+# cheapest-first rule. Re-measured 2026-12-24 with nothing to rebuild on
+# either side, five consecutive runs of the sixteen tests:
+# 2.07 / 2.13 / 1.94 / 2.13 / 2.12 s. The `write-test` figure it is
+# ordered against is 2026-12-22's 4-6 s over three and is NOT
+# re-measured here, so the comparison is between a current number and a
+# recorded one; the gap is wide enough that it decides the ordering
+# either way, which is the only thing these figures are for. Step 87's
+# three tests added about 0.6 s to the thirteen below, which is the
+# largest increment yet recorded and is three tests rather than two.
+# Step 82's two tests added about 0.19 s to step 81's eleven at
 # 1.24-1.34 s, step 81's two added about 0.28 s to step 80's nine at
 # 0.98-1.04 s, and step 78's five cases added 0.30 s to step 77's
 # 0.79 s before that. **The figure is not the point and goes stale every
 # time a half is added** — the ordering the rule decides has held at
-# every figure yet recorded, because the gap is a factor of three or
-# four and the increments are tenths.
+# every figure yet recorded, because the increments are tenths and the
+# gap is wider than their sum. The gap itself has narrowed and is stated
+# as the pair rather than as a quotient: 1.94-2.13 s against 4-6 s now,
+# where it was 1.47 against the same 4-6 s in step 82.
 backend-test:
     TEMPLEDB_WRITE_URL="{{PG_SCRATCH}}" \
         cargo test -p templedb-db --test backend_parity -- --ignored --nocapture --test-threads=1

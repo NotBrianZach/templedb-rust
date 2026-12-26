@@ -120,13 +120,14 @@ is in *Known gaps*. The scoring function itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-816 tests run by `cargo test`, and since 2026-11-17 every number in
+833 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 728 in `templedb-db`'s library, 55 in `templedb-cli`'s, for the
+hand: 731 in `templedb-db`'s library, 63 in `templedb-cli`'s, for the
 formatting the SQL layer cannot see, 6 in `tests/sweep_coverage.rs`,
 which checks the parity sweep still covers every command this binary
-has — see *Checking the checker* — 8 in `tests/gate_counts.rs`,
-which checks these counts, its own included, 5 in
+has — see *Checking the checker* — 11 in `tests/gate_counts.rs`,
+which checks these counts, its own included, and since step 83 the one
+count here that is not a count of tests, 5 in
 `tests/schema_subset.rs`, which pin the parser that the sixth test in
 that file — the one needing the live database — reads this port's
 hand-written schemas with, 1 in `tests/staged_parity.rs`, which
@@ -149,7 +150,7 @@ generated-database cases and whether the five names those cases call
 second kind again: a ghost name that crept into the roster would land
 in `checks` on both sides and make the partition half of that oracle
 agree about a pane with nothing in it — and
-5 in `tests/backend_parity.rs`, which ask whether that target's six
+6 in `tests/backend_parity.rs`, which ask whether that target's six
 `membership` cases still reach the five distinct padding buckets their
 table claims, because padding is a semantic no-op and **no comparison
 in that file could notice if they stopped** — and whether the
@@ -201,8 +202,51 @@ anchored in the guard beside the prose that states them, which is *An
 anchor with no claim* applied the right way round for once: the
 sentence above said "fourteen" when the table held fifteen, and nothing
 in the tree could tell.
-Those fourteen — the hermetic tests in the six targets just listed — are
-in the default run and the thirty-four beside them in those same files are
+The sixth is step 87's and is the **third** comparison-premise guard,
+holding the one claim that half's own comparison cannot: after
+`NULLS LAST` all six of its cases agree on both engines, so nothing in
+the comparison can say whether a case still *distinguishes* the two NULL
+placements. It recomputes two sets by running `resolve` over both
+orders — the cases whose row **order** the placement moves and the
+cases whose resolved **directory** it moves — requires the second to be
+a strict subset of the first, and requires the subset to be strict, so
+that at least one case separates "a listing came back reversed" from "a
+command read another tree". It also pins what the fixture has to be for
+any of that to mean something: every `kind` the column can hold is
+reached, a retired row is the newest of its case so the `is_active`
+filter is load-bearing, and a case naming an absent directory keeps two
+extant rows so `extant` filtering the head off still leaves the order a
+choice to make. That last one is not decoration — the first draft of
+that case had two rows, the two placements resolved the same tree
+either way, and this guard is what said so.
+And 2 in `tests/checkout_parity.rs`, step 88's, which are the first
+pair here written *for* the rule the breakdown list in `gate_counts.rs`
+has been stating for six steps rather than reconciled with it
+afterwards. One asks whether that target's seventeen
+checkout-resolution cases still reach every input the decision reads —
+each of the properties derived from the declared fields and
+never from a per-case flag, because a flag is a second copy of the
+fixture and goes on claiming coverage a rewritten case no longer has.
+**No total is written here, and the omission is the point**: this
+sentence said "fourteen" when the guard's list held **seventeen**,
+recounted 2026-12-25 while landing the step, and it was the step's own
+eleventh sabotage that added the conjunction entry to that list — so
+the draft and the code moved apart inside one step. The list in
+`the_case_table_reaches_every_input_the_decision_reads` is the
+authority, the guard itself carries no numeral, and this is the
+argument the sentence twenty lines above already makes about a sentence
+that said "fourteen" when its table held fifteen.
+And *also* whether two shapes the table must **not** hold are still
+absent, which is the rarer direction for a coverage guard: a case that
+ties two rows on `checkout_at` would be pinning an order upstream does
+not promise, and that one is not hypothetical — forcing a tie turns the
+comparison arm red, 1 run. The other builds every case's directories
+and stats them, so that a leaf the table declares absent is absent in
+the filesystem and not merely in the declaration; without it three
+cases would quietly stop testing their subject while every comparison
+went on agreeing.
+Those seventeen — the hermetic tests in the seven targets just listed — are
+in the default run and the forty beside them in those same files are
 not, which is
 deliberate: a case table whose rows have started colliding, or a guard
 that has stopped reaching one of its two callers, should fail in the
@@ -292,7 +336,7 @@ first whose fence is the fixture's own timestamps rather than a digest
 or a retry. `just doctor-oracle` runs it; see step 74, and in
 particular the two of step 73's seven sabotages that the sweep reported
 as identical.
-64 more are `#[ignore]`d because they need
+68 more are `#[ignore]`d because they need
 `python3`: 3 drive CPython's `difflib` as a reference oracle for *both*
 renderers, 3 drive CPython's `sqlite3` to pin the clock's
 arithmetic against `julianday` — one of them CPython's
@@ -421,19 +465,57 @@ read, one asks SQLite itself whether `clock::sqlite_datetime` is
 at all — and one asserts that this port's `id` tie-break touches
 nothing but the rows `datetime(started_at)` leaves tied, which is the
 only claim available where upstream's own order is unspecified.
-And 2 drive CPython's `EntityCommands` — a **seventh** Python module,
+And 3 drive CPython's `EntityCommands` — a **seventh** Python module,
 `cli.commands.entity` — to pin the **invariant roster** `summary`'s
 doctor pane counts and partitions by. Step 73, and the smallest oracle
 in this tree by every measure: two interpreter starts, no database, no
 scratch root, under a second. It is also the only one whose expected
-failure is *upstream moving*. The port runs none of the 55 checks, so
+failure is *upstream moving*, and on 2026-12-23 it moved: the oracle
+went red at step 83 over a check written that same day. The port runs
+none of the 56 checks the roster names, so
 it cannot derive the roster the way upstream does — from its own list
 of bound methods — and `doctor::CHECK_NAMES` is a hand-written
-restatement. The arms therefore ask the reference for its own list
+restatement. **That numeral is the only one in this paragraph a gate
+reads**, and it is read by `gate_counts.rs` against
+`CHECK_NAMES.len()` rather than against upstream, which is step 83's
+addition: in the eight days after step 73 wrote it the roster count
+went stale on **22 lines across 7 files**, because it was prose
+everywhere and checked nowhere. The chain is two links — this numeral
+equals the constant's length, hermetically, and the constant equals
+upstream's list, in `roster-oracle` — and neither link states a
+number. The arms therefore ask the reference for its own list
 rather than restating it, which is *A hand-written key list blinds
 BOTH sides* applied before the burn instead of after it; the second
 arm exists because the first compares **sets**, so a name registered
-twice is invisible to it. Neither arm contains a numeral. `just
+twice is invisible to it.
+
+The **third arm is step 84's**, and it is the only oracle in this tree
+whose reference is a *classification* rather than an answer.
+`services/verification_service.py` declares, beside the code that runs,
+which checks the incremental verifier can reuse a verdict for and why —
+a `(reason, detail)` pair per name, total over the roster, which this
+port asked for and confirmed. `doctor::CHECK_SUBSTRATES` is a second
+classification of the same names, by what substrate each check reads,
+and until 2026-12-23 nothing had diffed the two. The arm does not
+assert they agree, because they answer different questions and do not:
+it asserts the three directions in which a disagreement would mean
+*this port* is wrong. See *The classification nothing compared* below
+for what the diff found.
+
+The same two-link chain now covers that classification.
+`doctor::CHECK_SUBSTRATES` carries one bucket per roster name, and the
+five counts this README states are derived from it by
+`gate_counts.rs` rather than copied beside it: 22 reachable from
+the mirrored subset, 14 blocked on a table outside it, 7 whose
+subject is SQLite's own engine, 11 that read a filesystem and
+2 that read Python's own parser tree. A sixth numeral joined them on
+2026-12-24 for the same reason one level finer: `D` is not one
+obstacle, so `doctor::FILESYSTEM_ROOTS` carries the root each of those
+11 opens, and 3 of them read a checkout tree's content or mode — which
+is what step 26's tree-pinning harness unblocks, and all it unblocks.
+Those six numerals and the
+roster count above are the only ones in this section a gate reads.
+None of the three arms contains a numeral. `just
 roster-oracle` runs them, first in `check`'s list rather than last:
 a red there explains a red in `sweep` six stages later, and it costs
 under a second. **Five until 2026-12-16**, when step 74's
@@ -443,15 +525,40 @@ from the day it was written and was wrong on both days, which is what
 recounting off the recipe list rather than incrementing found. See
 *The check that could not fail*.
 
-The last four of the six
+And 3 drive CPython's `CheckoutRepository` — the resolution half of
+`repositories.checkout_repository`, whose *other* half, the three-line
+`classify_path`, has been pinned since step 40 — over seventeen
+generated databases, each with real directories on disk, to answer the
+question **which tree a command reads**. Step 88, and the target step
+87 nominated in so many words after measuring the same thing by hand
+and throwing the measurement away. Two of the three are comparisons:
+one diffs the row each of the three purposes resolves to *and the
+sequence it was taken from*, because `resolve` takes `[0]` of a bucket
+and a listing and an answer are not the same claim; the other diffs the
+**directory**, which is `SyncManager.get_checkout_path` against
+`checkout_root` and the only one of the three that reaches the
+`repo_url` fallback 14 of the 26 live projects depend on. The third is
+the cheapest arm in the family after `roster-oracle` — one interpreter
+start, no database — and it is the one that earns the target its place
+in `check`'s order: it slices upstream's own `SELECT` out of
+`resolve`'s source and asserts `checkouts::active`'s clause is that
+clause plus exactly the two documented additions. Measured, and it is
+the result the step turns on: reverting `NULLS LAST` and deleting the
+`id DESC` tie-break are **invisible to both comparison arms** — SQLite
+does not care about either — and that third arm is the only thing in
+this tree that catches them from the Python side. `just
+checkout-oracle` runs all three.
+
+The last five of the seven
 targets need more than the standard library — they import the
 `templedb` package itself, through the `PYTHONPATH` its own launcher
 exports, so that they diff against the same `scanner.py` the sweep's
 `templedb` runs. Step 39 added the other half of that: `tree_parity`
 also takes its **interpreter** from the launcher rather than from
 `PATH`, because they are not the same interpreter and `pathlib`
-disagrees with itself between them — and `status_parity` and
-`roster_parity` take both from there for the same reason, named in
+disagrees with itself between them — and `status_parity`,
+`roster_parity` and `checkout_parity` take both from there for the same
+reason, named in
 their own module docs rather than inherited silently. `roster_parity`
 does it where nothing in its answer could depend on which interpreter
 ran, and says so: being right by accident is how the next thing added
@@ -467,9 +574,9 @@ live trees with no reference implementation at all. Both are
 `#[ignore]`d with the rest because they need something the build
 sandbox does not have, which is the property the attribute actually
 marks, and the gate counts them by target rather than by reason.
-158 more are `#[ignore]`d because
+161 more are `#[ignore]`d because
 they need a Postgres scratch database. 145 of them are the write path's
-only verification, run by `just write-test`; **the other 13 are not
+only verification, run by `just write-test`; **the other 16 are not
 about writing at all** and are counted here because the reason the
 attribute marks is the same one — a server, with no interpreter and no
 installed binary. They are the cross-backend comparisons, which
@@ -483,12 +590,19 @@ for `search.rs`'s term escaping since step 78, two for
 `LOWER(label)`/`LOWER(external_ref)` LIKE since step 82, which is **not**
 a dialect split and is the point: the two arms run the same SQL text
 over columns `mirror` does not store identically, so the thing compared
-is the escape and not a `match store.dialect()`. `just backend-test`
-runs all thirteen; see *The tie the live table has never held*, *The
+is the escape and not a `match store.dialect()` — and three for
+`checkouts::active`'s `ORDER BY` on a nullable column since step 87,
+which is not a dialect split either and not about bytes: the two arms
+run the same SQL text over the same rows, and what differs is the
+engines' own placement of a NULL in a `DESC` sort. That one is also the
+only entry here whose subject is **which directory a command reads**
+rather than what one prints. `just backend-test`
+runs all sixteen; see *The tie the live table has never held*, *The
 sibling split, and the substitution that is not one*, *The arithmetic no
 whole-table read can reach*, *The escape that is load-bearing for
-one character*, *The 0 both functions agree about* and *The ghost an
-ASCII term conjures*.
+one character*, *The 0 both functions agree about*, *The ghost an
+ASCII term conjures* and *The clause that decides which directory a
+command reads*.
 
 The ninth is not a comparison, which is why that count is three and not
 two. **It pins a divergence rather than an agreement**: the two arms
@@ -3022,6 +3136,53 @@ Differences that are not deliberate and are not yet closed.
   tree. The mitigation is the same and gains one step — a project file
   with no content row is an interrupted commit, and `vcs commit` on the
   reconciled workspace is what repairs it.
+
+  **Half closed 2026-12-24 by step 86, and the sentence above was wrong
+  about which half.** "That is a plausible `just` recipe and is not
+  written" is left in place, because it is the part that was true: the
+  recipe is `just drift` now and was not then. What the sentence got
+  wrong is the implication a reader takes from it, that the *check* did
+  not exist. `templedb_db::classify_edit_tree` has been in this port
+  since step 43, with its CPython oracle over every registered tree —
+  `tree_parity.rs`'s
+  `the_prune_verdict_matches_cpythons_on_every_registered_tree` — in
+  that same step, and it answers exactly the question in quotation marks
+  — both sides, every tracked file, and a three-way verdict whose
+  middle value *is* the direction. Three things in this system could
+  have answered this register and each declined for a different reason;
+  see step 86 for the table. The one that mattered is a filter:
+  `classify_edit_tree`'s only caller asks
+  `find_retired_edit_checkouts` for its rows, which is `kind = 'edit'`
+  **and** the owning session ended, and every tree in the paragraphs
+  above had a live session or a re-stamped row.
+
+  **What is still open is the half this entry calls procedural.** `just
+  drift` is a recipe a person runs, deliberately outside `just check`
+  for the reason step 86 gives, so the register's original shape —
+  nothing in the gate has the pair as its subject — survives. It is now
+  open for an argued reason rather than for want of an implementation,
+  which is a different gap and a smaller one, and the figure that makes
+  it smaller is in step 86: run inside the step that wrote it, `drift`
+  reported this workspace as `points ahead` with the step's own
+  uncommitted file named.
+
+  **A fifth instance, and it is step 86 itself.** The run that wrote
+  the command, gated it green end to end and wrote the entry above did
+  not commit any of it. The next run opened on five drifted files and
+  `drift_view.rs` present in the workspace and absent from the
+  database — step 57's shape and step 58's — and the entry it found
+  read as shipped, down to a sabotage table and a measured prediction.
+  So the register collects an instance from the step that half-closes
+  it, which is the strongest available statement of the half that stays
+  open: the recipe exists, and the thing it would have caught happened
+  anyway, because `just drift` is a recipe a person runs and nobody ran
+  it. The mitigation that actually worked is the one this entry already
+  names — hash every tracked file against `templedb file cat` — and the
+  one it did not name until now is **re-derive the uncommitted step's
+  claims before committing them**, which found eight errors in step
+  86's write-up. See that entry for the table. An ahead workspace's
+  write-up is the one nobody has reviewed, and it is the one that reads
+  most like it has been.
 - **The scratch-root contract is asserted per process and the roots are
   not all per process.** Added 2026-12-02 by step 58, which is the
   assertion. `scratch.rs` panics on the second claim of one path, and
@@ -3371,18 +3532,89 @@ Differences that are not deliberate and are not yet closed.
   own wording. Same class as the error-message gap below, and reachable
   only for a file that exists and cannot be read — which no live
   slug/path pair is.
-- **`file where` resolves two of Python's four checkout purposes**, and
-  the other two are deliberately absent rather than stubbed.
+- **This port resolves three of Python's four checkout purposes**, and
+  the fourth is deliberately absent rather than stubbed.
   `PURPOSE_WRITE` exists upstream to *refuse* — it declines to hand a
-  writer the published tree — and `PURPOSE_SCAN` declines to adopt a
-  stale tree, because a whole-tree scan records an absent file as a
-  deletion. Both belong to the tree layer of step 27, both write, and
-  neither has a reader here to verify it against, so `Purpose` has two
-  variants: a future caller has to add the branch rather than discover
-  that a guard it assumed was there is not. Python's three resolution
+  writer the published tree — it belongs to the tree layer of step 27,
+  it writes, and it has no reader here to verify it against, so a future
+  caller has to add the branch rather than discover that a guard it
+  assumed was there is not. Python's three resolution
   warnings are not reproduced either — they are stderr, where this
   README already records the wording as the port's own, and one of them
   hashes up to 200 files to decide whether to print.
+
+  **This entry said "two of four" and named `PURPOSE_SCAN` as one of
+  the two missing until 2026-12-25**, and it had been wrong since step 4
+  of the tree layer added `Purpose::Scan` with
+  `working_state_staleness` as its caller — which the module note had
+  made the condition for having it, so the variant arrived exactly as
+  designed and this sentence was never revisited. Corrected where it
+  stands rather than deleted, step 84's rule: the subject's value
+  changed, so the claim is worth keeping as a record of the change.
+  Found by step 88, whose oracle compares all **three** against CPython
+  and would have had nothing to say about a port with two.
+- **`checkout_root` returns the stored string where
+  `get_checkout_path` returns `str(Path(...))`, so the two differ on
+  any path `pathlib` would normalise.** Found 2026-12-25 by step 88,
+  and it is in two branches rather than one: upstream is
+  `Path(checkout['checkout_path'])` for a resolved row and
+  `Path(self.repo_url)` for the fallback, and this port copies the
+  column out verbatim in both. Measured against the installed CPython
+  (3.13.15) over a generated database:
+
+  ```text
+  stored                      CPython get_checkout_path   this port
+  /tmp/x/                     /tmp/x                      /tmp/x/
+  /tmp//x                     /tmp/x                      /tmp//x
+  /tmp/./x                    /tmp/x                      /tmp/./x
+  /tmp/a/../b                 /tmp/a/../b                 /tmp/a/../b
+  //tmp/x                     //tmp/x                     //tmp/x
+  ///tmp/x                    /tmp/x                      ///tmp/x
+  ```
+
+  Exactly two leading slashes are preserved and three or more collapse,
+  which is POSIX and is `pathlib`'s, not `os.path`'s. `..` is kept by
+  both. `resolve` itself is **not** affected: it returns the row, and
+  upstream reads `row['checkout_path']` raw — measured, the same run
+  returned `'/tmp/cp-proto/norm/'` from `resolve` and
+  `'/tmp/cp-proto/norm'` from `get_checkout_path`, which is why step
+  88's two comparison arms disagree about where this lives.
+
+  **Live exposure is 0 in both branches**, re-measured 2026-12-25: of
+  the 119 `checkouts` rows, 0 have a trailing slash, a `//`, a `.` or a
+  `..` component, an empty path or a relative one; of the 15 projects
+  whose `repo_url` is not a URL, 0 have any of those either. So the
+  sweep agrees whether the normalisation is there or not, on all three
+  sweeps at once, and only a generated row finds it — the shape *the
+  cross-backend sweep catches what the Python diff cannot* describes,
+  with the Python diff blind as well.
+
+  **It reaches a shipped command.** `where_view::templedb_mirrors` does
+  `Path::new(root).join(path)` and Rust preserves a `//` where
+  `pathlib` collapses it, so `file where` would print a mirror line
+  upstream spells differently. The dedup is *not* affected and that is
+  worth stating rather than leaving to be inferred: both purposes fall
+  back to the same `repo_url` or neither does, so the two labels cannot
+  be split by this.
+
+  Not closed here, and the reason is step 87's own rule for step 44's
+  one-token edit: this is a behaviour change to a command with eight
+  sweep rows and it wants its own measurement, and the faithful fix is a
+  `pathlib` reimplementation rather than a `trim_end_matches('/')` —
+  five rules, one of which (`//`) is a special case. Nominated as the
+  next step.
+- **An empty `repo_url` is a fallback here and no fallback upstream.**
+  The second half of the same find, 2026-12-25, and a different kind:
+  upstream's guard is `if self.repo_url:`, which is **falsy** for `''`,
+  so an empty string skips the fallback and raises `ValueError` the
+  same as a NULL. This port's guard is `Some(u) if !u.contains("://")`,
+  and `''` contains no `://`, so it returns `Some("")` — a root that
+  joins to a relative path. Measured in the same CPython run: a project
+  with `repo_url = ''` and no checkout row raised `ValueError`, where
+  the port answers `Some("")`. Live exposure is **0** — 0 of the 26
+  projects carry an empty `repo_url` — which is why it is here and not
+  in the sweep. One line to close, in the same place as the entry
+  above, which is why the two are nominated together.
 
   This entry said **"`file where` reproduces a probe that can never
   fire"** until 2026-11-15, and that reproduction was of a bug upstream
@@ -3726,9 +3958,10 @@ Differences that are not deliberate and are not yet closed.
   command. Not closed in step 43 because the gap is `tree.rs`'s too
   and closing it in one of the two places would leave the harder half
   looking done. 0 observed in 257 pairs × 2 implementations.
-- **`checkouts.rs`'s `active()` sorts `DESC` on a nullable column with
+- **Closed 2026-12-25 by step 87** — *`checkouts.rs`'s `active()` sorts
+  `DESC` on a nullable column with
   no `NULLS` clause, so the two backends can disagree about which
-  directory a command reads.** Found 2026-11-24 by step 44, which has
+  directory a command reads.* Found 2026-11-24 by step 44, which has
   the same `ORDER BY checkout_at DESC` one query over and now spells
   `NULLS LAST` — and the shape is already in this README under
   *A NULL-ordering divergence the live data cannot expose*: SQLite puts
@@ -3751,20 +3984,41 @@ Differences that are not deliberate and are not yet closed.
   The middle line is the divergence and the third is the fix, landing
   exactly on Python's answer rather than near it.
 
-  Not closed here because `active()` is `file where`'s resolver and
+  Not closed *in step 44* because `active()` is `file where`'s resolver
+  and
   `resolve()` takes `[0]` from whichever bucket it filtered into, so
   the row this picks decides which tree a shipped command reads rather
   than the order of a listing. That is a behaviour change to a command
   with eight sweep rows, and it wants its own measurement rather than a
   one-token edit inside a step about the prune.
 
+  **It got that measurement**, which is what step 87 is: the placement
+  re-run over `checkouts` and this predicate rather than over a table
+  called `t`, and `CheckoutRepository.resolve` itself run over a
+  generated database to find what directory the reference names. The
+  eight sweep rows were recounted and are still eight. See *The clause
+  that decides which directory a command reads*.
+
   Live exposure is **0**: the live column is
-  `TEXT NOT NULL DEFAULT (datetime('now'))` and 0 of the 253 rows are
-  NULL or blank. The subset declares it nullable — it is a sort key and
+  `TEXT NOT NULL DEFAULT (datetime('now'))` and 0 rows are
+  NULL or blank, re-measured 2026-12-24. The subset declares it
+  nullable — it is a sort key and
   needs no `NOT NULL` — which is exactly what makes the NULL
   representable on Postgres and the divergence reachable there and
   nowhere else. No amount of diffing against real data finds this; step
-  44's generated corpus inserts the row the live database cannot hold.
+  44's generated corpus inserts the row the live database cannot hold,
+  and step 87's seventh case table in `backend_parity.rs` is the
+  standing one.
+
+  **Step 88 added the second standing check**, which is the half step 87
+  declared it could not leave behind: the CPython `resolve` run is no
+  longer a one-off. `checkout_parity.rs` asks the reference for the row
+  itself over a generated corpus with real directories, and its third
+  arm compares `active`'s clause against the one it slices out of
+  `resolve`'s own source — which is the only check in this tree that can
+  see a reverted `NULLS LAST` from the Python side, because SQLite
+  answers the same either way and both of that target's comparison arms
+  stay green. See *The oracle for which directory a command reads*.
 - **`pm2_config` is dead code upstream and this port reproduces it.**
   Found 2026-11-19 by `classify_parity.rs`'s coverage check, which
   asserts the generated corpus reaches every `type_name`
@@ -4916,7 +5170,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (816), the three self-checks included | yes | yes |
+| unit tests (833), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -4924,6 +5178,7 @@ what needs the live database:
 | `-m`/`-F` resolution, binary against binary, refusal text included | **no** | yes |
 | `summary`'s doctor pane, binary against binary, over ten generated databases | **no** | yes |
 | `get_status`'s five lists and the `--all` grouping on generated databases, plus the key set the renderings are built from, plus `_active_merges` and its `MERGE UNDERWAY` line | **no** | yes |
+| which directory each of the three purposes resolves to, on generated databases with real directories, plus upstream's own `ORDER BY` against this port's | **no** | yes |
 | `commit`'s conflict gate, binary against binary, over five generated fixtures | **no** | **no** — `check-all` |
 | `invariant_results`' two dialect arms, on a tie the live table has never held | **no** | **no** — `check-all` |
 | the all-invocation parity sweep, + `summary`'s panes | **no** | yes |
@@ -5235,6 +5490,12 @@ crates/templedb-cli/   clap binary `templedb-rs`, formatting only
   main.rs              the command tree, and the impure inputs resolved
                        at the edge: the clock, the handoff identity, and
                        the VCS session pin
+  drift_view.rs        `drift`'s judgement layer: classify_edit_tree's
+                       six lists to lines, plus the one distinction
+                       upstream declines to make — whether a differing
+                       file's bytes are in content_blobs at all. Reads
+                       nothing; the only syscall the command adds to
+                       this binary is main.rs's current_dir()
   summary_view.rs      summary's interpretation layer: facts plus an
                        instant to lines. Ages, colour, column widths
   table.rs             Python's Command.format_table, byte for byte —
@@ -5254,7 +5515,10 @@ scripts/
                        by searching it. Plus three stages for
                        the commands whose whole stdout cannot be
                        diffed: `summary` one pane at a time, the flag
-                       surfaces of 26 commands, and `project list`'s
+                       surfaces of every command both sides have (the
+                       numeral that was here said 26 and the array held
+                       33; nothing read it, so it is gone rather than
+                       corrected), and `project list`'s
                        filters by which projects they select. And the
                        tree fence, which runs the rows that read a
                        directory between two digests of it. Not run
@@ -5382,6 +5646,25 @@ crates/templedb-db/tests/
                        first new oracle target since step 58 that
                        needed no scratch_check EXEMPT entry, because it
                        is in this crate and the `#[path]` trick reaches
+                       (needs python3 AND the templedb package)
+  checkout_parity.rs   repositories.checkout_repository's resolve as an
+                       oracle over seventeen generated databases, each
+                       with real directories on disk, for the three
+                       purposes `file where` asks about. Three arms: the
+                       resolved row plus the sequence it came out of,
+                       the resolved DIRECTORY through
+                       SyncManager.get_checkout_path — the only one that
+                       reaches the repo_url fallback — and upstream's
+                       own SELECT, sliced out of resolve's source and
+                       compared against `active`'s clause. That third
+                       arm is the only check in this tree that can see a
+                       reverted `NULLS LAST` or a deleted `id DESC`
+                       from the Python side: SQLite answers the same
+                       either way, so both comparison arms stay green.
+                       Needs no live database; takes its interpreter AND
+                       its PYTHONPATH out of the launcher, and needs no
+                       scratch_check EXEMPT entry for status_parity's
+                       reason
                        (needs python3 AND the templedb package)
   write_parity.rs      `file set` and `vcs commit-staged` against a real
                        Postgres, read back through the ported readers
@@ -6079,6 +6362,17 @@ step's blocked-reason outliving the blockage — four times now. So:
     re-derivation above splits that bucket; only 4 of the 8 filesystem
     checks read a checkout tree, and 8 others are blocked on the
     verification backend instead.
+
+    **Corrected 2026-12-23 by step 84: three, not four.** The fourth was
+    `checkout_roles_are_unambiguous`, which reads directory existence
+    and no file content, so this harness was never what it needed. The
+    sentence above is left as written because the argument it makes —
+    that the figure is four-ish and not fifteen — survives the
+    correction intact; it is the numeral that moved. Its other two
+    numerals have moved since and are left as written for the same
+    reason: D is 11 today and C is 7, read off `doctor::CHECK_SUBSTRATES`
+    rather than from this entry, and which root each D member opens is
+    `doctor::FILESYSTEM_ROOTS`.
 
     **What was true is the churn.** Measured: 432 non-`.git` files
     under `checkouts/` changed in 24 hours and 1,749 in seven days of
@@ -9425,14 +9719,16 @@ step's blocked-reason outliving the blockage — four times now. So:
     change. The generated corpus asserts the NULL group lands last
     inside every slug on both sides.
 
-    The finding is that **`checkouts.rs`'s `active()` has the same
-    `ORDER BY checkout_at DESC` on the same nullable column and does
-    not say `NULLS LAST`**, so it is still exposed — and there the row
+    The finding is that **`checkouts.rs`'s `active()` had the same
+    `ORDER BY checkout_at DESC` on the same nullable column and did
+    not say `NULLS LAST`**, so it was still exposed — and there the row
     chosen decides which *directory a shipped command reads* rather
-    than the order of a listing. It is in *Known gaps* with the
+    than the order of a listing. It went into *Known gaps* with the
     measurement and deliberately not fixed here: changing the resolver
     `file where`'s eight sweep rows run through wants its own
     measurement, not a one-token edit inside a step about the prune.
+    **Step 87 is that measurement and the fix**; the tense of this
+    paragraph was corrected there rather than left to read as current.
     That is the first time this port has found a cross-backend
     divergence in *already-shipped* code by writing a generated corpus
     for something else.
@@ -16806,9 +17102,10 @@ step's blocked-reason outliving the blockage — four times now. So:
     and `Option<String>`'s `Ord` puts `None` before every `Some`. No
     `NULLS FIRST` clause is written anywhere, and none could be — the
     comparison never reaches either engine. That is the inverse of
-    `checkouts::active`'s still-open `DESC`-on-a-nullable-column
-    problem, and the difference is which side of the SQL boundary the
-    comparison happens on.
+    the `DESC`-on-a-nullable-column problem `checkouts::active` carried
+    until step 87, and the difference is which side of the SQL boundary
+    the comparison happens on — which is also why that one needed a
+    clause and a cross-engine case table and this one needs neither.
 
     ### Four arms, and one of them runs upstream's own print statement
 
@@ -22949,6 +23246,1826 @@ step's blocked-reason outliving the blockage — four times now. So:
     is the sweep's `113` → `116`, for the opposite reason — the entry
     called that one *structural* and it is not; see *The gate* below.
 
+83. **Written and landed 2026-12-23** — **the check written the same
+    day it was copied**: upstream added an invariant, `roster-oracle`
+    went red *before this step's first edit*, and the stale roster was
+    already mislabelling a live check as retired in a shipped command's
+    output. The item was not chosen; it was the gate refusing to be
+    green.
+
+    That is not new and the rule for it is already written: step 67's
+    conclusion, quoted by step 68 when the same thing happened the next
+    day, is that **a porting order with a red gate in front of it has
+    one item**. Five earlier steps opened on a red baseline — 45
+    (`fmt-check`, two missing newlines), 63 (`oracle`, six arms), 64
+    (`lint`, a dead field), 67 and 68 — and in 63's case the red was
+    explicitly *not* the item. Nor is an upstream move a first: step 73
+    was chosen the same way, off a red `sweep` caused by upstream
+    growing the retired-check filter, which step 72 named as the obvious
+    next item and said *"no guard in this tree is waiting to catch it;
+    the sweep is, and did"*.
+
+    What is new is which stage caught it. Step 73 wrote the guard that
+    the sentence above says did not exist, and this is the first time it
+    has fired — the first upstream move here caught by something
+    cheaper than the sweep, in under a second, by a stage that needs no
+    database. That is the claim step 73 made for it and it took eight
+    days to become a measurement.
+
+    ### What was red, and that it was red first
+
+    `nix develop --command just check` was run before any edit, which
+    this README has recorded as standing advice since step 51 and which
+    paid for itself here. `check` has eleven stages; the first four —
+    `fmt-check`, `lint`, `test`, `schema-check` — passed, and the fifth
+    failed both arms:
+
+    ```text
+    the_roster_is_the_set_cpython_partitions_the_pane_by   FAILED
+    neither_roster_repeats_a_name                          FAILED   56 vs 55
+    ```
+
+    Both arms, which is the point of there being two: the set arm named
+    the missing member and the length arm priced it. The remaining
+    stages — `sweep` among them — never ran, so nothing else about this
+    tree was measured by that invocation.
+
+    `roster_parity.rs`'s own failure message says the expected cause is
+    upstream moving rather than a regression here. It was right, and
+    the cause was checked rather than assumed: the interpreter and
+    `PYTHONPATH` were read out of the `templedb` launcher and
+    `EntityCommands().CHECK_NAMES` asked directly, which gives 56 names
+    with `promoted_findings_are_reconciled` at **index 18** — between
+    `working_state_references_valid_files` and `foreign_keys_hold`, not
+    appended. Every other name is in the order this port already had.
+
+    **The check's own docstring is dated 2026-12-23**, and the incident
+    it records is from the same day: a system-switch left the agent
+    server running a store path that predated `finding_promotion`, so
+    retracting a finding deleted the sections row and left claim #3019
+    reading `standing` on evidence its own author had withdrawn. So the
+    interval between upstream writing this check and this port copying
+    it is under a day, and the gate is the only reason that is true.
+
+    ### The direction of the error, which is the finding
+
+    A roster short by one name does not merely undercount. The pane's
+    *retired* line is `recorded - live`, so a name upstream runs and
+    this port has never heard of is reported as a retired check —
+    by name, in `summary`'s stdout. Measured on live data before the
+    fix, Python on the left:
+
+    ```text
+    <   56 invariants tracked; 4 violated
+    <   1 retired check(s) still in invariant_checks: symbol_refs_…
+    ---
+    >   55 invariants tracked; 4 violated
+    >   2 retired check(s) still in invariant_checks: promoted_findings_…,
+    >     symbol_refs_…
+    ```
+
+    Two lines, and the second is the worse one: the count being low is
+    legible as staleness, and a live check listed among the retired is
+    an affirmative false statement about which invariants upstream runs.
+    It is the exact inverse of the bug upstream fixed on 2026-12-14 —
+    there a *renamed* check went on being counted as passing for 67
+    days; here a *new* check is counted as gone. Both are the same
+    arithmetic read from opposite ends, and both are only visible if
+    the roster comes from code rather than from the recorded rows.
+
+    The live table makes it reachable rather than theoretical:
+    `invariant_checks` already held **5** rows for the new name and
+    **57** distinct names, so the check had run before this step began
+    and the mislabelling was in every `summary` anyone ran that day.
+
+    ### The oracle's stated justification, confirmed
+
+    `roster-oracle` sits first in `check`'s list and the README's reason
+    is that "a red there explains a red in `sweep` six stages later".
+    That had never been tested, because the roster had not moved since
+    the oracle was written. It is true: the doctor pane is in
+    `SUMMARY_PANES` and **not** in `SUMMARY_EXPECTED`, so the sweep
+    compares it line for line and the two lines above would have failed
+    it. The cheap stage genuinely does predict the expensive one.
+
+    After the fix the pane is byte-identical with Python on live data,
+    measured by cutting the pane out of both stdouts; the only residual
+    lines in the whole of `summary` are the two deliberately unported
+    panes.
+
+    ### Where the check goes, and it is the bucket that keeps the
+    command deferred
+
+    Bucketed off its query rather than its name, which is the correction
+    the 2026-11-05 re-derivation of that table already was. It reads
+    `agent_finding_promotions LEFT JOIN agent_session_sections`, and
+    neither table is in the mirrored subset, so it is **B**. The
+    classification table in *Why `doctor entities` is not a command this
+    port can have yet* now sums to 44 against a roster of 56, and the
+    twelfth arrival is the one member of that difference this step
+    classified.
+
+    ### The roster count had decayed on 22 lines across 7 files
+
+    Step 73 wrote `the roster is 55` on 2026-12-15 and said in the same
+    paragraph that the figure was "still prose and still unchecked".
+    Eight days later it was wrong on 22 lines, counted off the pre-edit
+    files in the database and excluding every numeral carrying a date,
+    which this README leaves alone on purpose:
+
+    ```text
+    file                             stale  dated, left alone
+    README.md                            3   many (step entries)
+    crates/.../tests/doctor_parity.rs    8   2
+    crates/.../src/doctor.rs             3   1
+    crates/.../src/summary_view.rs       3   0
+    crates/.../tests/roster_parity.rs    3   1
+    crates/.../src/scratch_check.rs      1   0
+    justfile                             1   1
+    ```
+
+    **This section said "7 sites in 3 files" while it was being
+    written**, and the error is the same one step 82's review was about:
+    the figure came from grepping the three files the fix had already
+    touched, which is a count of what was looked at rather than of what
+    is there. The four files it missed are the ones that hold the
+    roster's size and never mention `CHECK_NAMES` — the recount went
+    through `templedb file ls` instead. The set is given above rather
+    than only its size, for the reason this README gives for recording a
+    divergence as the set of rows: a number recounted later cannot be
+    checked against a number, only against the thing it counted.
+
+    Three of the 22 were **illustrations** — a numeral written to make a
+    sentence concrete, not to state a fact — and those are deleted
+    rather than corrected. Two are worth the sentence:
+
+    * `[&str; 55]` sits inside the paragraph headed *No count,
+      deliberately*, whose whole argument is that an unchecked copy of a
+      number rots. It was itself an unchecked copy of that number, and
+      it rotted.
+    * `roster_parity.rs`'s module doc ended **"and neither says 55"** —
+      a stale copy of the roster size inside the sentence asserting the
+      file contains no copy of the roster size. Both arms were correct
+      throughout; only the sentence about them was wrong, which is the
+      distinction that file is built on.
+
+    **Two of the 22 were case names**, and this is the part that was
+    not merely cosmetic. `doctor_parity.rs` had
+    `three-live-two-retired-fifty-two-never-run` and
+    `all-fifty-five-recorded`, whose rows are built from
+    `CHECK_NAMES.len() - 3` and `CHECK_NAMES.len()`. The fixtures
+    followed upstream automatically and the names did not, so on
+    2026-12-23 the first case built fifty-three never-run rows under a
+    name saying fifty-two. Nothing went red: a case name is an
+    identifier, the one test that reads it compares it to itself, and
+    `scratch_check.rs`'s registry quotes it in a comment. That is *An
+    anchor with no claim* exactly — a name stating a number that nothing
+    reads. Both are renamed to carry **no** numeral,
+    `three-live-two-retired-rest-never-run` and `all-roster-recorded`,
+    so the next roster move cannot falsify them; correcting them to 53
+    and 56 would have reset the decay rather than ended it.
+
+    **One of the 22 is now gate-checked**, and only one can be: the
+    others are below `## Porting order`, or in a source comment, or
+    deleted. `gate_counts.rs` gained
+    `the_readme_states_the_roster_length_the_constant_holds`, which
+    compares the *Checks* paragraph's numeral against
+    `doctor::CHECK_NAMES.len()` — hermetically, with no database and no
+    interpreter. It is the **twenty-fifth** claim that file checks and
+    the first that is not a count of `#[test]` attributes, so it is not
+    an entry in `CLAIMS`; see the note under that table for the
+    arithmetic, which now has a deliberate off-by-one in it and says so.
+
+    The two guards are a chain and neither states a number: this one
+    says the prose equals the constant, and `roster-oracle` says the
+    constant equals upstream's list. A single guard comparing the prose
+    against upstream would have been one link and non-hermetic, and a
+    guard holding the numeral itself is the thing *A hand-written key
+    list blinds BOTH sides* forbids.
+
+    ### The sabotages
+
+    Three, each reverted and each re-verified green afterwards:
+
+    ```text
+    sabotage                             guard               result
+    README numeral 56 -> 57              the_readme_states…  FAILED, says 57/56
+    drop the new name from CHECK_NAMES   the_readme_states…  FAILED, says 56/55
+    move the name to the END of the list roster-oracle       both arms STILL OK
+    ```
+
+    The second is the one that matters: it is the actual failure this
+    step was triggered by, replayed through the *new* guard, and it
+    confirms the chain fails at both ends rather than only at the prose
+    end. The anchor's uniqueness is asserted by `locate` and not by a
+    reading — the phrase occurs exactly once above `## Porting order`,
+    which is what made the test pass rather than panic.
+
+    **The third is a green sabotage and that is the result, not a
+    failure of the sabotage.** Both arms of `roster_parity.rs` compare
+    sets, so the position of a name is outside the comparison: moving
+    `promoted_findings_are_reconciled` from index 18 to the end left
+    both arms passing in 0.67 s. The constant's doc says the list is in
+    upstream's source order, and nothing reads that claim, so the
+    comment beside the new name now says so explicitly instead of
+    letting the position look checked. The order is documentary — the
+    pane's membership test goes through `live_check_names()`, which is a
+    `BTreeSet` — so this is a claim with no reader rather than a defect,
+    and it is written down as the first kind.
+
+    ### The gate
+
+    `nix develop --command just check`, green end to end, quoting the
+    three summary lines rather than paraphrasing them:
+
+    ```text
+    summary   7 of 7 claimed panes identical, 2 not ported
+    flags     33 of 33 commands agree (deliberate divergences allowed)
+    templedb-rs vs python, 116 invocations: 109 stdout-identical
+      (27 differing on stderr only), 16 deliberate, 0 unexpected
+    ```
+
+    The first line is this step's subject: the doctor pane is one of
+    those seven, and it was not identical when the run started. **Read
+    `0 unexpected` and not the 116** — the invocation total is built
+    from `vcs session list --active` and is not a property of this tree;
+    it was 113 two steps ago and nothing in the script changed.
+
+    The two oracle stages that touch the roster also report their own
+    counts, and `doctor-oracle`'s is the one that would have moved if a
+    case had quietly stopped describing itself:
+
+    ```text
+    doctor: 20 generated databases, 10 panes, stdout and exit code identical
+    ```
+
+    Ten panes over twenty databases, the two renamed cases included,
+    unchanged across the rename because the rename touched names and
+    not rows.
+
+    ### What is not done, and one observation
+
+    The step took step 82's first closing observation as its frame
+    rather than its subject: that observation names "any two statements
+    in this tree about the same column that have never been diffed
+    against each other", and this step is the same shape one level up —
+    two statements about the same *roster*. The population step 82 named
+    is still uncounted, and this step did not count it.
+
+    One instance of it was found in passing and is recorded rather than
+    acted on. **Upstream classifies its own checks, and nothing here has
+    diffed the two classifications.** `services/verification_service.py`
+    carries a `(reason, detail)` pair per check name —
+    `digest-costlier`, `reads-clock`, `derived-wide`, `reads-host` —
+    which is a second, machine-readable answer to the question the A–E
+    table answers by hand. It is what the new check was bucketed with
+    here, and the two partitions are not the same partition. Neither is
+    wrong, and a comparison would be a real step: upstream's is declared
+    beside the code that runs, this one is a reading of 44 method bodies
+    from 2026-11-05, and twelve of the 56 are in neither. That is the
+    cheapest available route to re-bucketing the twelve, which three
+    steps have now deferred as "a second item".
+
+84. **Written and landed 2026-12-23** — **the classification nothing
+    compared**, which is the step 83 nominated in its closing paragraph
+    and the fourth step to be handed the same item. The
+    difference is that the three deferrals before it were each right:
+    re-deriving twelve method bodies genuinely was adjacent work in a
+    step about a pane, and in a step about a roster. What changed is
+    that step 83 found a *second* classification of the same roster
+    declared in upstream's own source, which turns a re-derivation from
+    a reading into a comparison.
+
+    The A–E table is now `doctor::CHECK_SUBSTRATES` — one bucket per
+    roster name, in code — and the diff against upstream's partition is
+    `roster_parity.rs`'s third arm. The table had been prose since
+    2026-11-05, and **no stage of the gate could see it** for those
+    seven weeks while it described a roster that no longer existed. Not
+    "the gate was green throughout" — it was red at the start of steps
+    67, 68 and 83 inside that window, every time for something else.
+    That is the sharper version of the complaint: the drift was not
+    missed by a gate that was failing to run, it was invisible to one
+    that was running and passing.
+
+    ### The item was chosen, and the gate was green first
+
+    `nix develop --command just check` was run before the first edit,
+    which is standing advice here since step 51 and which six of the
+    previous 83 steps have been rescued by. It was green end to end this
+    time — `0 unexpected`, all eleven stages — so unlike steps 45, 63,
+    64, 67, 68 and 83 this item was picked rather than forced. That is
+    worth recording in the other direction too: *a porting order with a
+    red gate in front of it has one item*, and when the gate is green the
+    order is what decides.
+
+    The nomination was checked against the code before it was trusted,
+    which *A nomination can contradict the code* asks for. It held:
+    `services/verification_service.py` carries `UNSUPPORTED`, a
+    `{name: (reason, detail)}` map with five reason codes, plus a
+    `FOOTPRINTS` registry of the checks whose verdicts the incremental
+    verifier *can* reuse. Asked rather than read: the two together are
+    **total and exact** over the roster — 50 unsupported, 6 declared, no
+    overlap, no name in neither and none in both. That totality is now
+    the first assertion in the new arm, because it is upstream's
+    invariant rather than this port's and a check it forgot to classify
+    would be a gap worth reporting.
+
+    ### Two partitions, and they are not the same question
+
+    Equality would have been the wrong assertion and the arm does not
+    make it. Upstream asks **can a verdict be carried forward**, so its
+    axis is whether the check's inputs are stable. This port asks **can
+    this port evaluate the check at all**, so its axis is the substrate
+    those inputs live on. The three relations asserted are the
+    directions in which a disagreement would mean *this port* is wrong:
+
+    ```text
+    E == reads-code, both ways        the one bucket where the two
+                                      classifications answer the same
+                                      question in the same words
+    D ⊆ reads-host                    if this port says a check reads a
+                                      filesystem, the side that declares
+                                      its host reads beside the running
+                                      code must agree
+    no A is reads-host or reads-code  the safety direction, and the only
+                                      one that could hide a shipped
+                                      defect: A is what gets ported first
+    ```
+
+    The converse of the second is false and is deliberately not
+    asserted. Four of upstream's `reads-host` names are not `D` here and
+    all four are correct:
+
+    * `wal_within_size_budget` and `crsqlite_extension_loads` are `C`.
+      Both do read the host, and the precedence rule puts the engine
+      first because a mirrored Postgres has no `-wal` file and no
+      `pragma_function_list` to read even with a tree fixture in place.
+    * `every_generation_with_commit_has_relation` and
+      `machines_with_generations_are_registered` are `B`, and this pair
+      is the sharpest thing the comparison found. **Both bodies are pure
+      SQL over `nix_generations` and mirrored tables; neither opens a
+      path.** Upstream's stated reason is `nix_generations is refreshed
+      by probing nix-store` — a fact about where the table's *rows* come
+      from, not about what the check does. It is the right answer to
+      upstream's question, because a digest of that table is not a
+      stable input, and the wrong answer to this one. Recorded rather
+      than asserted; assertion 3 is what keeps that from being a licence,
+      since it would fire if such a check were ever called `A`.
+
+    ### Where this port is ahead
+
+    **Both superlatives this section carried were wrong, and step 85
+    counted.** It said `reads-clock` was upstream's second-largest
+    unsupported bucket and that the clock was therefore the single
+    biggest structural gap between the two classifications. Measured
+    2026-12-24 over the installed reference, the five reason codes are
+    `reads-host` 15, `derived-wide` 13, `digest-costlier` 12,
+    `reads-clock` 8, `reads-code` 2 — fourth of five, not second — and
+    the largest *this-port-is-ahead* cell of the cross-tabulation is
+    `derived-wide`→`A` at 8, against `reads-clock`→`A` at 4. Two
+    unchecked superlatives written beside a measurement instead of out
+    of one, in a step whose subject was exactly that.
+
+    The underlying point survives at its real size and is worth keeping:
+    half of `reads-clock` is `A` here, because a clock read makes a
+    verdict unreusable for upstream and blocks nothing here —
+    **step 13 already bought the clock seam**. And the corrected
+    superlative says something the wrong one did not. `derived-wide`
+    means the verdict rests on a wide cross-product of tables
+    (`claims × claim_evidence × test_runs × test_run_identity`, and
+    twelve more), which a narrow footprint digest cannot decide reuse
+    for — and a *mirror* answers a wide join as cheaply as a narrow one.
+    So the biggest structural difference between the two
+    classifications is not a seam this port bought but a consequence of
+    what it chose to be: upstream reuses verdicts and pays per column,
+    this port copies tables and does not. That is worth knowing before
+    anyone reads the two sets of bucket counts as rival estimates of
+    the same work.
+
+    ### All 56 were re-derived, not the twelve
+
+    The twelve were the nominated scope and the scope was wrong, for a
+    reason this README has a rule for. **The 44 were never recorded as a
+    set** — only as five counts — so there was no way to tell which
+    names the old table held, or which bucket it put them in. A number
+    recounted later can only be checked against the thing it counted,
+    and the thing it counted was not written down. Re-bucketing "the
+    twelve" would have meant adding twelve rows to a table whose other
+    44 rows did not exist.
+
+    Derived off each check's own body, never its name — the 2026-11-05
+    correction, kept — by walking the AST of all 56 for the tables their
+    SQL names, their filesystem calls and their imports, then reading
+    every contested body by hand. Two things a reading by name gets
+    wrong, and one that the AST alone would have:
+
+    * **`sqlite_master` is not always bucket C.**
+      `test_claims_rest_on_verified_runs` and
+      `ingested_authorities_not_emptied` query it only as
+      `WHERE type='table' AND name = '<one table>'` — a table-existence
+      guard, which `information_schema` answers on Postgres. Their real
+      blocker is the unmirrored tables they are guarding *for*, so they
+      are **B**. The rows in C enumerate the catalogue or ask the engine
+      about itself, which has no Postgres spelling at all.
+    * **A host read can be one call deep**, and an AST sweep of the body
+      cannot see it. Three checks import a service or a repository
+      inside the body — `checkout_matches_db`,
+      `exec_targets_are_executable` and
+      `generated_file_matches_generator`, recounted 2026-12-24 because
+      this bullet said *four*; three others import from `cli`, which is
+      a different question. All three were opened by hand, and all
+      three also touch a path directly, so no row rests on a call that
+      was not read. The
+      audit was run because
+      `every_generation_with_commit_has_relation` proves the failure is
+      reachable in the other direction.
+    * **The precedence had to be written down.** `E` > `C` > `D` > `B` >
+      `A`, hardest blocker first. Three checks match more than one
+      bucket and the prose table never stated an order — which is how
+      two of its sentences came to contradict each other, below.
+
+    ### Three statements were wrong about today, and one check was
+    described two incompatible ways
+
+    ```text
+    claim                                        was         is
+    bucket A is "the mirrored 21-table subset"   21 tables   27
+    checkout_roles_are_unambiguous, earlier      reads a     D
+      paragraph                                   tree (D)
+    checkout_roles_are_unambiguous, later        "pure SQL"  D
+      paragraph                                   (A)
+    of D, N read a checkout tree                 4           3
+    ```
+
+    The middle row is the finding. `checkout_roles_are_unambiguous` was
+    listed among the four that **read a checkout tree** in one
+    paragraph and then called **pure SQL** two paragraphs later, under
+    the heading *Two checks the old bucket counted as filesystem reads
+    are pure SQL* — in both this README and `doctor.rs`, in the same
+    order in each, for seven weeks. Its body
+    settles it: a query over `checkouts`, `projects` and `vcs_sessions`,
+    all three mirrored, plus one `Path(r['checkout_path']).is_dir()`
+    that decides which rows are compared. So it is neither claim. It is
+    **D**, because it cannot run without a filesystem, and it reads no
+    file content, which is the weaker thing the "pure SQL" paragraph was
+    reaching for and should have said.
+
+    Both sentences were in the tree the whole time and nothing compared
+    them, because nothing compared the bucket — which is step 82's
+    closing observation one level down from where step 83 went looking
+    for it. The third row follows from the second: **step 26's
+    tree-pinning harness unblocks three of these checks, not four**, and
+    the fourth never needed it. That is a correction to a measured claim
+    about what a harness bought, not a tidy-up.
+
+    The first row is the quietest and had the widest reach. Bucket A is
+    *defined* as membership in the mirrored subset, so the A/B boundary
+    is a function of the subset's size — and the subset grew from 21
+    tables to 27 while the definition went on saying 21.
+    `MIRRORED_TABLES` is `TABLES.len()` rather than a numeral, so the
+    constant was never wrong; only the sentence that read bucket A's
+    membership off a stale copy of it. Read out of the constant at run
+    time rather than off a grep, for *Prose counts go stale*'s reason.
+
+    ### The guards, and that the chain now has two levels
+
+    Nothing holds a numeral. `CHECK_SUBSTRATES` states no counts, both
+    A–E tables lost the five they had, and each guard compares two
+    values read at run time:
+
+    ```text
+    guard                                        kind        reads
+    the_substrate_table_covers_exactly_…in_order hermetic    two constants
+    the_readme_states_the_substrate_counts_…     hermetic    README + constant
+    …does_not_contradict_upstreams_own_class…    oracle      CPython
+    ```
+
+    The first is the one that makes the table un-decayable, and it is
+    worth stating why it is not redundant with `roster-oracle`. When
+    upstream adds a check, `roster-oracle` goes red and the name gets
+    copied into `CHECK_NAMES` — and *nothing would then require it to be
+    bucketed*. A name in `CHECK_NAMES` and absent from
+    `CHECK_SUBSTRATES` is exactly the state the prose table was in for
+    seven weeks, twelve names deep, with every stage that reads the
+    roster passing. It
+    compares the two as ordered text rather than as sets, deliberately;
+    see the sabotages.
+
+    ### The sabotages
+
+    Seven, each reverted and each re-verified green afterwards:
+
+    ```text
+    sabotage                                  guard              result
+    drop a row from CHECK_SUBSTRATES          covers_exactly     FAILED
+    move a row to the END of CHECK_SUBSTRATES covers_exactly     FAILED
+    E -> A for cli_help_is_populated           upstream oracle   FAILED, names it
+    D -> A for checkout_matches_db             upstream oracle   FAILED, arm 3
+    B -> D for every_tool_call_has_entity      upstream oracle   FAILED, arm 2
+    README A-count 22 -> 23                    readme_states     FAILED, 23/22
+    B -> A for promoted_findings_are_reconciled readme_states    FAILED, 22/23
+    ```
+
+    **The second is the one worth the line.** Moving a name to the end
+    of the list without removing it is precisely step 83's *green*
+    sabotage: both arms of `roster_parity.rs` compare sets, so position
+    is outside their comparison, and that step had to record the order
+    as "a claim with no reader". This guard reads it. The same sabotage
+    that was green eight hours earlier is red now, which is the cheapest
+    available demonstration that the new guard is not a restatement of
+    the old one.
+
+    The last two are the two ends of the README chain — prose moved
+    against a correct constant, and a correct numeral against a moved
+    constant — and they fail with opposite messages, `23/22` and
+    `22/23`. That is step 83's chain argument applied one level up, and
+    it is why there are five anchors rather than one sum: two buckets
+    swapped leaves every sum intact, and `A` is the bucket that would
+    mislead a reader about what the command still costs.
+
+    ### The gate
+
+    `nix develop --command just check`, green end to end, quoting the
+    summary lines rather than paraphrasing them:
+
+    ```text
+    summary   7 of 7 claimed panes identical, 2 not ported
+    flags     33 of 33 commands agree (deliberate divergences allowed)
+    templedb-rs vs python, 116 invocations: 109 stdout-identical
+      (29 differing on stderr only), 16 deliberate, 0 unexpected
+    ```
+
+    **Read `0 unexpected` and not the 116**, which is built from
+    `vcs session list --active` and is not a property of this tree. The
+    stderr-only figure moved from 27 to 29 between the baseline run and
+    this one with no edit to any command, for the same reason, and is
+    recorded here only so the next reader does not treat it as
+    structural.
+
+    This step ports no command, and the sweep is identical to the
+    baseline, which is the evidence that a step about documentation did
+    not become a step about behaviour.
+
+    **"Moves no output" would have been too strong, and checking it was
+    not free.** The stale table lived in a clap `/// ` doc comment on
+    the `Doctor` variant, and clap derives `long_about` from exactly
+    that — so `templedb-rs doctor --help` really does print different
+    prose than it did yesterday. Three reasons the gate cannot see it,
+    all checked rather than assumed: `parse_flags` reads only the lines
+    *under* an `Options:`/`Flags:` heading and the prose sits above it;
+    the flag stage's row is `doctor history`, whose help text comes from
+    `DoctorCmd::History`'s own doc comment and not from its parent's;
+    and the first line, which is what clap uses for the short `about`,
+    is unchanged. So the change is invisible to all three axes for
+    stated reasons rather than by luck — but the honest claim is that no
+    *compared* output moved, not that none did.
+
+    ### What is not done
+
+    **The twelve are now bucketed but not re-derived against upstream's
+    reasons one by one.** The three asserted relations hold over all 56,
+    and the two recorded disagreements were read by hand, but the
+    remaining cells of the cross-tabulation — a port bucket against an
+    upstream reason code, 15 non-empty pairs — were measured and not
+    individually argued. Two of them are the finding above; the other
+    thirteen are consistent with both classifications being right about
+    their own question, and that is an absence of contradiction rather
+    than a positive check.
+
+    **And the A–E buckets are still a judgement about portability, not a
+    plan.** Bucket A says 22 checks could be run today over the mirrored
+    subset; it does not say the port should run them, and
+    *Why `doctor entities` is not a command this port can have yet*
+    still holds for the reason it always gave — a partial run cannot
+    reproduce the whole-set exit status, which is the one part of a
+    diagnostic command a script reads. What this step changed is that
+    the bill is now countable, by name, and cannot go stale without a
+    stage going red.
+
+85. **Written and landed 2026-12-24** — **the step nobody had
+    reviewed**. Step 84 was found *finished and uncommitted* in the edit
+    workspace: seven files drifted against the DB, no new files, and the
+    DB's newest commit was step 83. *A finished step can exist only in an
+    edit workspace* under **Known gaps** is the register for this, and no
+    total is stated here because the register is prose per occurrence and
+    a count read off it would be a number chosen rather than measured —
+    this entry's own subject makes that the wrong thing to do. The
+    register already says the load-bearing part: the failure is the
+    procedure and not an interrupted run.
+
+    What this step is about is the other half of that note: **the
+    uncommitted step is the one nobody reviewed, so re-derive its claims
+    against the reference before committing them.** Step 78's entry
+    recorded that practice as 5 for 5 at finding real errors and no entry
+    since has restated the tally; this is another.
+
+    It found seven, all in prose and none in the code. That split is
+    stated as a split rather than as a reassurance, because the code
+    being right is exactly what makes the prose survive: every stage of
+    the gate was green over all seven.
+
+    ### What was re-derived, and what held
+
+    Everything structural held. Re-derived against the installed
+    CPython rather than re-read:
+
+    ```text
+    claim                                        method              verdict
+    mirrored subset is 27 tables                 TABLES.len()        holds
+    all 56 buckets, off the bodies               AST + every body    holds
+    UNSUPPORTED+FOOTPRINTS total over roster      asked CPython       holds, 50+6
+    15 non-empty cross-tabulation cells           computed            holds
+    E == reads-code, both ways                   computed            holds
+    D ⊆ reads-host                               computed            holds, 11 of 11
+    no A is reads-host or reads-code             computed            holds
+    the four reads-host-but-not-D names          computed            holds, same four
+    three checks match two buckets               computed            holds
+    ```
+
+    The three asserted relations are real assertions and not a green
+    test over an empty set — `the_substrate_table_does_not_contradict_upstreams_own_classification`
+    computes each one and the data satisfies all three independently.
+    And the gate was green end to end before the first edit of this
+    step, so step 84's tree was genuinely shippable; what follows is
+    about what it *said*, not what it does.
+
+    ### The seven, and that four were wrong about today
+
+    ```text
+    where                              said          is
+    README, "Where this port is ahead" reads-clock   4th of 5
+                                       2nd-largest
+    README, same section               the clock is  derived-wide→A
+                                       the largest   is 8 vs 4
+                                       difference
+    README, AST bullet                 four in-body  three
+                                       service/repo
+                                       imports
+    README, the D paragraph            "Only 3" +    3, and the
+                                       4 names,      harness
+                                       "unblocks     unblocks 3
+                                       four"
+    doctor.rs, bucket C                eight checks  7
+    doctor.rs, doctor history          invariant_    23rd of 27
+                                       checks is the
+                                       17th mirrored
+                                       table
+    doctor.rs, the D paragraph         4 roots for   7 non-checkout
+                                       the non-      members; /proc
+                                       checkout rest absent
+    ```
+
+    **`main.rs` carried none, and it is the control.** Step 84 found
+    four copies of the A–E table — two in this README, one in
+    `doctor.rs`, one in `main.rs`'s clap doc comment — and treated them
+    differently. In `main.rs` it deleted the figures and pointed at
+    `substrate_count`; in `doctor.rs` and in this README it deleted them
+    from the *tables* and left them in the prose around them. Six of the
+    seven defects above are one of those surviving numerals; the seventh
+    is `doctor.rs`'s list of roots, which carries no digit and stopped
+    being complete instead — the same failure with the count implicit,
+    which is why *record a set as the set* and *delete the numeral* are
+    one rule and not two. The README's *Checks* copy kept five numerals
+    and did not rot either, because a guard reads them. So over one day
+    and four copies the two survivors are the copy with no numeral and
+    the copy with a reader.
+
+    **The two superlatives are the sharpest of the seven**, because they
+    were written in the step whose whole subject was numbers with no
+    reader, beside a measurement, and were not read off it. Measured
+    2026-12-24: `reads-host` 15, `derived-wide` 13, `digest-costlier`
+    12, `reads-clock` 8, `reads-code` 2. The correction changes the
+    conclusion and not only the figure — see that section.
+
+    **The D paragraph is the structural one**, and it is why this step
+    is more than a list of corrections. Step 84's thesis is that a table
+    of counts with no names under it cannot be checked and will drift.
+    It moved the A–E table into `CHECK_SUBSTRATES` and left its own
+    sub-table — which of `D`'s members a tree fixture would unblock — in
+    prose. That prose was internally contradictory **within the same
+    entry** by the end of the day it was written: `Only 3` followed by
+    four names followed by `unblocks four`. Same defect, one level
+    finer, in the step that named the defect.
+
+    ### `FILESYSTEM_ROOTS`, and the distinction it forced
+
+    So `D`'s split is data now: `doctor::FILESYSTEM_ROOTS`, one row per
+    `Filesystem` check, carrying the root it opens and an `FsRoot`
+    saying which harness would unblock it.
+
+    **The variants partition by what would unblock the check, not by
+    whether the path sits under a checkout**, and that had to be written
+    down because `exec_targets_are_executable` distinguishes them. Two
+    of its three roots are `~/.config/templedb/checkouts` and
+    `~/.config/templedb/edit-workspaces`, so it really does `stat` files
+    inside a checkout — but the paths come from `systemctl show`, and
+    pinning a tree pins nothing about what a unit's `ExecStart` names.
+    A classification by path prefix would have put it in step 26's
+    bucket and overstated what that harness bought. Found by reading the
+    body; invisible to a reading of the name, and invisible to the AST
+    sweep too, because the roots are built three lines above a call into
+    `services.systemd_health`.
+
+    ### The guards, and the third level of the chain
+
+    ```text
+    guard                                        kind       reads
+    doctor::…the_filesystem_roots_are_bucket_d…  hermetic   two constants
+    gate_counts::…what_the_tree_harness_unblocks hermetic   README + constant
+    ```
+
+    The first is step 84's `covers_exactly` one level finer and exists
+    for the same reason that one is not redundant with `roster-oracle`:
+    a check that arrives in `D` satisfies `roster-oracle` by being in
+    `CHECK_NAMES` and satisfies step 84's guard by being in
+    `CHECK_SUBSTRATES`, and **nothing would then require anyone to say
+    which filesystem it reads**. That is precisely the state the prose
+    was in. Ordered text, not two sets, for step 84's reason — a row
+    moved to the end without being deleted is a set comparison's blind
+    spot, which step 83 measured green.
+
+    The second puts the one figure a reader would act on under the same
+    README chain as the five bucket counts. It is a sixth anchor rather
+    than a sum, for step 84's reason.
+
+    **The anchor's phrasing is load-bearing and the obvious phrasing was
+    wrong.** `claimed(…, Side::Before)` takes the digits immediately
+    preceding the anchor, and the sentence states two counts: *3 of
+    those 11 read a checkout tree's content or mode* would have checked
+    the README's `11` against the `CheckoutTree` count and failed for a
+    reason that has nothing to do with what it is for. The anchor is
+    ` of them read a checkout tree's content or mode`, so the sentence
+    had to be written to put the right numeral adjacent to it.
+
+    ### The sabotages
+
+    ```text
+    sabotage                                    guard            result
+    drop local_backups_within_budget's root row filesystem_roots FAILED
+    move a root row to the END of the list      filesystem_roots FAILED
+    CheckoutTree -> Elsewhere, checkout_matches filesystem_roots passes*
+    same, with the README numeral left at 3     tree_harness     FAILED, 3/2
+    README numeral 3 -> 4                       tree_harness     FAILED, 4/3
+    ```
+
+    \* and that asterisk is the honest part: re-rooting a check without
+    touching the count is invisible to the first guard by construction,
+    because `FsRoot` is a judgement and the guard checks coverage and
+    order, not the judgement. It is the *second* guard that catches it,
+    and only because the count moves. **A re-rooting that swaps two rows
+    between variants is caught by neither**, exactly as two buckets
+    swapped is invisible to a sum — which is step 84's own argument for
+    five anchors, now stated against a case where only one anchor
+    exists. Recorded rather than fixed: a second anchor per variant
+    would guard it, and nothing in this README's prose states the other
+    two figures, so there is nothing yet for it to check.
+
+    ### The gate
+
+    Green end to end before the first edit and again after, eleven
+    stages both times, with the tree hashed before and after each run
+    — all 79 files, not the seven touched — and unmoved across both.
+    Quoting the second:
+
+    ```text
+    summary   7 of 7 claimed panes identical, 2 not ported
+    flags     33 of 33 commands agree (deliberate divergences allowed)
+    templedb-rs vs python, 113 invocations: 106 stdout-identical
+      (27 differing on stderr only), 16 deliberate, 0 unexpected
+    fence     6 of 113 rows read a tree and ran between two digests
+      of it; 0 churned out
+    ```
+
+    **The invocation count fell from 116 to 113 between step 84's run
+    and this one with no edit to any command**, and the stderr-only
+    figure from 29 to 27 — which is step 84's own 27 → 29 going back
+    where it came from, and the opposite direction rather than more of
+    the same. That is the stronger evidence for the note it illustrates:
+    the figure is not drifting upward with the tree, it is oscillating
+    with `vcs session list --active`, and a reader who treated either
+    number as structural would have been wrong in both directions within
+    a day. `0 unexpected` is the only part of that line that is a
+    property of this tree.
+
+    ### What is not done
+
+    **The cross-tabulation's other thirteen cells are still measured
+    rather than argued**, which step 84 said and this step did not
+    change — it re-derived the buckets and the three relations, not
+    each pairing's justification.
+
+    **And one claim of step 84's was not re-derived**: its seven
+    sabotages are reported as run, reverted and re-verified green, and
+    this step did not re-run them. The five in the table above are new
+    ones, against the two new guards, and each was run, reverted, and
+    both guards re-verified green afterwards with the files diffed
+    byte-for-byte against their pre-sabotage copies. So step 84's seven
+    are taken on its word — the one claim in this pair of entries that
+    is, and it is cheap to close, since those sabotages are seconds
+    each rather than gate passes.
+
+86. **Written and landed 2026-12-24** — **the check the register said
+    was not written**. `templedb-rs drift <project> [dir]`, `just
+    drift`, and `crates/templedb-cli/src/drift_view.rs`. Zero schema
+    cost, no new query, and no new fact: every number it prints comes
+    out of `classify_edit_tree`, which has been in this port since step
+    43.
+
+    *A finished step can exist only in an edit workspace, and nothing in
+    this repository can tell* has been under **Known gaps** since
+    2026-11-29. No frequency is claimed here: that register is prose per
+    occurrence, step 85 declined to total it for the reason its own
+    subject gave, and a rate read off it would be the same number
+    chosen rather than counted. Its closing paragraph specifies the fix: "Closing it needs a check
+    whose subject is the *pair*: is every DB-tracked file in this tree
+    identical to the database's copy, and if not, which way does the
+    drift point. That is a plausible `just` recipe and is not written."
+
+    **The recipe was not written and the check was**, and the second
+    half of that is what this step is about. Step 43's
+    `classify_edit_tree` is that question, both sides, every tracked
+    file, with a three-way verdict whose middle value is the direction —
+    and its oracle,
+    `the_prune_verdict_matches_cpythons_on_every_registered_tree`, has
+    diffed its six lists, its verdict and its error against CPython on
+    every gate pass since. So the register was describing a missing
+    **caller** and naming it a missing check — one more instance of
+    *Blocked-reasons go stale*, and no number is given here because the
+    running tally of them stopped being maintained after step 59's
+    twelfth; a figure chosen rather than counted is the defect the two
+    steps before this one were about.
+
+    ### Three things could have answered, and each declines differently
+
+    ```text
+    what                     why it does not answer this register
+    classify_edit_tree       reachable from one command, `admin checkout-gc`,
+                             whose rows come from find_retired_edit_checkouts:
+                             kind = 'edit' AND the owning session ended
+    _warn_if_behind          upstream's own direction warning, deliberately
+                             not ported -- checkouts.rs declines it because it
+                             "hashes up to 200 files to decide whether to
+                             print". It is also the WARNING the register
+                             calls misleading in both directions at once
+    detect_changes           ported as a plan in step 57, has no command;
+                             `vcs status` is still open
+    ```
+
+    The first row is the load-bearing one and it is a *filter*, not an
+    absence. Every tree the register names an instance for had a
+    live session or a row `templedb edit` had re-stamped, so
+    `find_retired_edit_checkouts`'s predicate excludes exactly the
+    population the register is about. A guard that cannot reach the case
+    it would catch is the shape *the verdict that had no caller* records
+    one level out; here the caller exists and the filter is the hole.
+
+    ### The one judgement this port adds, and where it lives
+
+    `classify_edit_tree` splits differing files in two — `stale`, where
+    the tree's bytes hash to a blob the database stored *earlier* than
+    its current one, and `has_work`, which is everything else. Upstream
+    declines to subdivide the second and says why: "A blob at least as
+    new as the DB's current one is something stranger — content stored
+    but not current, i.e. a revert or a write that lost a race — and
+    guessing is not this function's job."
+
+    That refusal is right, and it is also the whole question the
+    register asks, so the renderer makes the distinction out of a field
+    the ported fact already carries:
+
+    ```text
+    keyword   list       tree_blob_created   means
+    behind    stale      Some, older         the database held these bytes before its current ones
+    ahead     has_work   None                content_blobs has never held these bytes
+    unclear   has_work   Some, not older     stored, not current -- upstream's "stranger"
+    ```
+
+    `ahead` is the only one of the three that is a claim rather than a
+    comparison, and it is the strong one: a sha256 absent from
+    `content_blobs` is content no `file set`, no commit and no
+    materialise in this database's history has carried. It is exactly
+    what a finished-but-uncommitted step leaves behind.
+
+    It is in `templedb-cli` and not in `edittree.rs` for the standing
+    reason: the six lists are CPython's answer and must stay diffable
+    against it, and anything derived from them is this port's opinion.
+    Opinions go where the sweep can see them.
+
+    ### Measured, 109 registered trees, 2026-12-24
+
+    Every `checkouts` row in the live database, one `drift` run each.
+    **Taken at one instant mid-step**, after `drift_view.rs` and
+    `main.rs` and before this entry, the justfile recipe and the two
+    exemption edits. That is why the `ahead` figure below is 1: re-run
+    on the finished tree it is 5, one per file this step changed, plus
+    `drift_view.rs` still untracked. Both runs are this step's own work
+    and neither is wrong; the figure is a timestamp, not a property.
+
+    The 109 is not a property either. It is one `checkouts` row per run,
+    and that table moves with upstream's weekly GC — step 43 measured
+    245 rows on 2026-11-24, step 55 measured 326 on 2026-11-30, and step
+    66's gate failed six tree-parity arms on 2026-12-09 for finding too
+    few. So the thing to read below is the *shape*: which verdicts map
+    to which directions, and that one tree makes two of the rows
+    disagree — the 32 `has_work` trees account for the 13 + 9 + 8 + 2
+    that name `ahead` or `unclear` exactly, and `stale`'s 64 are
+    `behind`'s 65 minus the one tree the next paragraph is about. The
+    denominator is *the sweep's invocation count is not structural* one
+    table over.
+
+    ```text
+    upstream's verdict        this port's `points`
+    stale     64              behind                      65
+    has_work  32              behind, ahead and unclear   13
+    clean     13              in sync                     12
+                              behind and unclear           9
+                              behind and ahead             8
+                              ahead                        2
+    ```
+
+    ```text
+    files, summed over the 109 trees
+    behind     4,136     absent     8,378
+    unclear      384     untracked  1,687
+    ahead          1     debris     1,125
+                         nested        48
+    ```
+
+    **`ahead` was 1 file across all 109 trees at that instant, and it
+    was this step's own.** Run in the workspace that was writing it,
+    `drift` reported `points ahead` and named the uncommitted `main.rs`
+    edit and the untracked `drift_view.rs`. That is the register's
+    state, detected, by the
+    thing being written for it — and the count is the answer to why the
+    register's instances went unnoticed: the state is rare, so nothing
+    was built to look for it, and when it happens it is the whole of a
+    step.
+
+    **`clean` is 13 and `in sync` is 12, and the odd one out is a
+    finding about upstream.** `classify_edit_tree`'s verdict is
+    `has_work` if `has_work` or `untracked` is non-empty, `stale` if
+    `stale` is, and `clean` otherwise — it **never reads `absent`**. So
+    `/tmp/tdb-fresh`, a registered checkout of `templedb` holding 1 of
+    that project's 912 tracked files and missing the other 911, is
+    `clean`. This port's `points` counts `absent`
+    as behind and says `behind`, which is a deliberate divergence of the
+    judgement layer, measured at 1 of 109 trees. The consequence
+    upstream is narrow rather than nil: `_prune_retired_edit_checkouts`
+    prints `len(absent)` beside the word, so its *line* is right and its
+    *verdict* is not, and `vcs_service` logs the word alone.
+
+    ### A finding about upstream's other caller
+
+    `admin checkout-forget` refuses a `kind = 'edit'` tree whose verdict
+    is `has_work`, with "Refusing to forget {target}: the tree holds
+    content the DB has never stored." Split `has_work` the way the table
+    above does and that sentence is false whenever the tree's only
+    differing files are `unclear` and it has no untracked member:
+    the database *has* stored those bytes, they are simply not current.
+
+    Measured over the same 109 trees: **9 of the 32 `has_work` trees are
+    in that state today**, all nine `bza` edit workspaces, each with the
+    same 22 `unclear` files — identical path sets, verified by hashing
+    the sorted lists, `71316953b31f` for all three spot-checked. Their
+    tree blobs are *newer* than the database's current ones, and by an
+    unequal margin: every one of the 22 tree blobs was stored on
+    2026-12-17 or 2026-12-19, while the DB's current blobs for the same
+    paths run from 2026-10-01 to 2026-12-12 — so the gap is five days at
+    the narrowest and two and a half months at the widest, which is a
+    range and not an interval and is stated as one. 22 of 32 `has_work`
+    trees are untracked-only, where the
+    message is true, and 1 holds a genuinely `ahead` file, which is this
+    one. Not fixed here: Python is a different project and a different
+    policy.
+
+    ### Why it exits 0, and why it is not in `check`
+
+    A verdict is not a failure, and the reason is that **`stale` is the
+    verdict upstream's callers are hoping for and the one a reader of
+    this register must not ignore.** `admin checkout-gc` retires a
+    `stale` tree and `admin checkout-forget` deregisters one, both
+    because stale is what makes the action safe — the tree holds nothing
+    the database has not got. To somebody standing in a workspace about
+    to edit it, the same word means reconcile before you write, which is
+    the opposite instruction about the same fact. `clean` is no better
+    behaved: this step's own measurement found it covering a tree
+    missing 911 of its project's files. There is no mapping from verdict
+    to "wrong" that serves both readings, so the command reports and the
+    caller decides.
+
+    (An earlier draft of this paragraph said upstream's two callers map
+    the same verdict to *opposite decisions*. They do not — both treat
+    `has_work` as do-not-touch — and the claim was caught by re-reading
+    the entry against `checkout.py` rather than by any check. It is
+    recorded because the wrong version was the more quotable one.)
+
+    `just drift` is therefore outside `just check`, and not for cost —
+    0.07 s, 0.07 s, 0.06 s over three consecutive runs against the live
+    SQLite, on the 79-file tree this step was written in; the commit of
+    this entry made it 80, which is the only reason the file count is
+    not quoted as a standing property. A tree in the middle of a step is
+    *supposed* to be ahead, so a stage that went red on drift would be
+    red for the whole middle of every step. Upstream already ran that
+    experiment and recorded the result in this database:
+    `_warn_if_behind` fired on nearly every command's resolution path,
+    and its own docstring says "a warning that fires on a current tree
+    teaches the reader to discount it, and it was duly discounted".
+
+    What the gate does check is narrower and is stated rather than
+    implied: that the command exists and is exempted with a reason
+    (`sweep_coverage.rs`, both lists), and that the judgement layer
+    behaves (`drift_view.rs`, 8 unit tests). The register's original
+    shape — nothing in the gate has the pair as its subject — survives,
+    now for an argued reason instead of for want of an implementation.
+
+    ### The prediction, made before the caller existed
+
+    The direction was derived from SQL first and the command was written
+    to agree with it, which is this project's order and worth recording
+    because a renderer written after looking at its own output proves
+    nothing. For each of the 7 files the published checkout differs on,
+    measured against the live database before `drift` compiled: the
+    tree's hash has a `content_blobs` row, that row is older than the
+    file's current blob, and the hash appears **exactly once** in that
+    path's `vcs_file_states` history — five of the seven at
+    `5AC296EF62DA1E34`, which is step 83's commit and the last one
+    published into that checkout, and two older — step 78's
+    `DD2AD49781559E9D` for `lib.rs` and step 68's `1A4E10541DCA6E0A`
+    for `main.rs`. The commit named per file is the **newest** carrying
+    that hash, which is the last commit to *change* the file and not the
+    last to touch it: the step-83 publish wrote step-68's `main.rs`
+    because nothing between them changed it. Prediction: `stale`, 7
+    entries, nothing else.
+
+    The command's first run printed `verdict stale`, `points behind`,
+    seven `behind` lines with those blob dates, and zeroes everywhere
+    else.
+
+    **The commit-history discriminator is a second opinion and is not
+    the one shipped.** It agrees with upstream's blob-date comparison on
+    7 of 7 here, and it is strictly less sound in general: about a sixth
+    of this database's active files have current content that appears in
+    no commit of their own path, because `file set` writes
+    `file_contents` and a commit is a separate act — so a tree
+    materialised from an uncommitted `file set` and later superseded
+    would read as `ahead` when it is behind. The same lookup carries a
+    revert ambiguity on top of that, in every `(file_id, hash)` pair
+    that appears at two or more commits.
+
+    **The load-bearing figures are the two exposures and both are
+    zero**, which is why the shipped discriminator is the blob date and
+    the history lookup is a corroboration: **0 of this project's files**
+    have current content absent from their own path's commits, and **0**
+    of the two-or-more-commit pairs are this project's. Both re-derived
+    2026-12-24 in the run that committed this entry.
+
+    No denominator on that first zero, and the reason is this step's own
+    doing. It was written as "0 of 79" and the commit of this entry made
+    it 80, because `drift_view.rs` was untracked while every figure here
+    was measured and is tracked now. One commit of prose-only
+    corrections is a shorter half-life than the three totals the
+    paragraph below deletes, so the numeral goes the same way they do.
+
+    The three whole-database totals that stood in this paragraph are
+    deleted rather than corrected — step 85's rule — and recorded here
+    so the deletion is not read as a rewording. Written mid-step as *473
+    of 2,931 active files* and *1,516 pairs*, they re-derived hours
+    later on the same day as **466 of 2,953** and **1,542**. All three
+    moved, in a few hours, with no edit to this port between; the ratio
+    survives to one significant figure (16.1% and 15.8%) and that is the
+    most the measurement supports. Recount with: active `project_files`
+    joined to their `is_current` `file_contents`, minus those whose hash
+    appears in a `vcs_file_states` row of the same `file_id`.
+
+    ### The sabotages
+
+    ```text
+    sabotage                                       guard              result
+    swap `ahead` and `unclear`                     drift_view         FAILED, 4 arms
+    `points` returns the first direction only      drift_view         FAILED, 2 arms
+    `absent` stops counting as behind              drift_view         FAILED
+    a blank blob date prints as `(no blob)`        drift_view         FAILED
+    delete the UNSWEEPABLE entry                   sweep_coverage     FAILED
+    ```
+
+    Each was applied, verified applied by diffing against a pre-sabotage
+    copy, run, reverted, and the file diffed byte-for-byte against that
+    copy again. **The first four were run once with no effect and
+    reported nothing**, because the `perl` one-liner that applies them
+    was a `python3` one-liner and `python3` is not on this shell's
+    `PATH` — all four printed "63 passed" against an unmodified file.
+    That is recorded rather than quietly fixed because it is the exact
+    shape of *a green gate may not have run the test*, at the scale of a
+    sabotage: the evidence a sabotage produces is a failure, so a
+    sabotage that silently does not apply looks like a guard that does
+    not catch, and here it looked like four of them. The fix is the one
+    line in the harness that now says `!! SABOTAGE DID NOT APPLY`.
+
+    A sixth needed no sabotage: `the_flag_surface_stage_covers_every_command_python_also_has`
+    failed on its own the first time the new command compiled, which is
+    the stronger form of the same evidence.
+
+    **All five were re-run by the run that committed this entry**, for
+    the reason the paragraph above gives: a sabotage table written by
+    the same run that fixed a silently-not-applying harness is the one
+    table in this entry whose own evidence had already failed once. The
+    arm counts reproduce exactly — 4, 1, 2, 1 for the four
+    `drift_view` arms in the table's order, and `the_sweep_covers_every_command_or_says_why_not`
+    panicking at `drift` for the fifth — and the control run on the
+    pristine file printed `!! SABOTAGE DID NOT APPLY`, so the harness's
+    own guard is verified rather than assumed. Both files were diffed
+    byte-for-byte against their pre-sabotage copies afterwards.
+
+    ### Eight claims of this entry were wrong, and the entry was not committed
+
+    This step was written, gated green end to end, and **left
+    uncommitted** — an instance of the very register it closes half of,
+    collected by the step that closes it. The next run found it by
+    hashing all 79 DB-tracked files against `templedb file cat`: five
+    differed and `drift_view.rs` was in the workspace and absent from
+    the database, which is step 57's and step 58's shape exactly.
+
+    That run then re-derived every claim here against the reference
+    before committing, which is this project's rule for an uncommitted
+    step and is the reason the rule exists. Eight corrections, six of
+    them this entry's own and two older mistakes it edited around:
+
+    ```text
+    where                     claim                                    reference says
+    drift_view.rs             detect_changes ported in step 59         step 57 -- and this
+                                                                       entry's own table said 57
+    drift_view.rs             the register "collected an instance       the register names 4 dates,
+                              on most days since"                      all 2026-11-29..12-02, and
+                                                                       this entry refuses any rate
+    sweep_coverage.rs (string) 2 of 3 call sites read the verdict      1 does; the other two print
+                              word alone                               counts, different pairs
+    sweep_coverage.rs (comment) same claim, second copy                 same
+    sweep_coverage.rs (doc)   "the three commands Python does not      the array holds five; stale
+                              have"                                    since 2026-11-29
+    parity-sweep.sh           tree_parity diffs "all seven of its      EditTreeReport has six Vec
+                              lists"                                   members
+    parity-sweep.sh           port-only list of four                   five; `materialize` omitted
+                                                                       since 2026-11-29
+    README (this entry)       473 of 2,931 files, 1,516 pairs          466 of 2,953, 1,542, hours
+                                                                       later the same day
+    ```
+
+    Two patterns and both are already named here. The three
+    `sweep_coverage.rs` / `parity-sweep.sh` rows are *a correction can
+    be half-applied* and *a hand-written list blinds both sides*: the
+    call-site claim exists in two copies and both were wrong the same
+    way, while the port-only command list exists in two copies, one of
+    which a guard reads and one of which is prose — and the prose copy
+    is the one that had been wrong for 25 days. The last row is *prose
+    counts go stale* at its sharpest yet: not a figure that went stale
+    over weeks but three that moved within the day they were written,
+    which is why the paragraph above keeps the zeroes and deletes the
+    totals.
+
+    What the re-derivation did **not** find is worth as much: the
+    sabotage table, the 7-of-7 prediction, the `clean`-never-reads-
+    `absent` finding, the `checkout-forget` message quoted verbatim, the
+    "0 blobs with a blank `created_at`", `FLAG_COMMANDS` holding 33, and
+    `templedb drift` genuinely not existing upstream all reproduce. The
+    errors are concentrated in the prose that describes other prose, and
+    not in anything measured against the reference.
+
+    ### One stale numeral, found on the way past
+
+    Adding `drift_view.rs` to *Layout* meant reading the block it goes
+    in, and the `parity-sweep.sh` entry four lines down said the script
+    compares "the flag surfaces of 26 commands". `FLAG_COMMANDS` holds
+    33 and the sweep prints `33 of 33` on every run, including the one
+    above. Nothing read the 26 — `gate_counts.rs` does not anchor it —
+    so it is **deleted rather than corrected**, which is step 85's rule
+    and the one survivor of its four-copy experiment. The sentence now
+    says "every command both sides have", which is what the array is,
+    and the figure it replaced is recorded in place so the deletion is
+    not mistaken for a rewording.
+
+    ### What is not done
+
+    **The `unclear` shape is named and not explained.** 384 files in 30
+    trees are content the database stored and did not keep current, and
+    this step reports the count and the one worked example without
+    saying how that state is reached. Upstream calls it "a revert or a
+    write that lost a race" and declines to guess; so does this.
+
+    **No sweep row and no cross-backend check.** `drift` reads four
+    tables through `Store`, so it runs on Postgres, and nothing
+    exercises it there — `sweep-pg` drives the sweep's rows and this
+    command has none. Its queries are `classify_edit_tree`'s, which
+    `tree_parity.rs` covers on SQLite only, so the cross-backend
+    exposure is inherited and unmeasured rather than new.
+87. **Written 2026-12-24, landed 2026-12-25** — **the clause that
+    decides which
+    directory a command reads**. `checkouts::active` gains `NULLS LAST`,
+    `backend_parity.rs` gains its seventh case table, and the *Known
+    gaps* entry that has carried this measurement since 2026-11-24 is
+    closed. Two words of SQL and four tests; no schema change, no new
+    query, no new table.
+
+    The gap set its own terms a month ago and they are why this is a
+    step rather than an edit: "`active()` is `file where`'s resolver and
+    `resolve()` takes `[0]` from whichever bucket it filtered into, so
+    the row this picks decides which tree a shipped command reads rather
+    than the order of a listing. That is a behaviour change to a command
+    with eight sweep rows, and it wants its own measurement rather than
+    a one-token edit inside a step about the prune." The eight was
+    recounted against `scripts/parity-sweep.sh` before it was quoted and
+    is still eight.
+
+    ### The measurement, on the query rather than on a table called `t`
+
+    Step 44 measured the placement over three rows of a scratch table.
+    This is the same measurement over `checkouts`, through the predicate
+    `active` really carries, on both engines, 2026-12-24. Two unowned
+    `edit` rows for one project: id 900001 at `2026-10-01 00:00:00`, id
+    900002 with no date.
+
+    ```text
+    engine                            ORDER BY                    ids
+    CPython sqlite3 3.51.2, bare      checkout_at DESC, id DESC   900001, 900002
+    CPython sqlite3 3.51.2            + NULLS LAST                900001, 900002
+    PostgreSQL 18.6, bare             checkout_at DESC, id DESC   900002, 900001
+    PostgreSQL 18.6                   + NULLS LAST                900001, 900002
+    ```
+
+    The clause is a **no-op on SQLite and the fix on Postgres**, which
+    is what makes spelling it a reproduction rather than a change:
+    Python runs on SQLite only, so line 1 *is* Python's answer and line
+    4 lands exactly on it. The interpreter is the one the `templedb`
+    launcher execs (CPython 3.13.15); `python3` is not on this shell's
+    `PATH` at all, which is the trap *The oracle's interpreter is not
+    `PATH`'s `python3`* records and which this step walked into twice —
+    once here and once in the sabotage harness.
+
+    ### And the reference run for real, which is the half step 44 could
+    not do
+
+    A placement is a fact about a sort. *Which directory a command
+    reads* is a fact about `CheckoutRepository.resolve`, and that
+    function was run rather than reasoned about: `TEMPLEDB_PATH` aimed
+    the installed CPython at a generated SQLite file holding the two
+    rows above, with both directories made real, and `resolve` was
+    called for each purpose.
+
+    ```text
+    build -> /tmp/bp7/dated | id 900001
+    edit  -> /tmp/bp7/dated | id 900001
+    scan  -> /tmp/bp7/dated | id 900001
+    ```
+
+    So the dated tree is the reference's answer for every purpose, and
+    before this step the port on Postgres answered `/tmp/bp7/nulled` for
+    every one of them.
+
+    **One shipped command reads this, not two.** `file where` is the
+    only caller of `active_checkouts` in `main.rs`. `status::checkout_info`
+    is the second consumer in the library and `vcs status` is not a
+    ported command, so it has no caller — *the verdict that had no
+    caller*, one function over, and the reason this entry does not claim
+    two commands. It was going to: the draft said "`file where` probing
+    a different tree and `vcs status` reporting on one", and a `grep` of
+    `main.rs` for a `Status` subcommand found none.
+
+    ### The seventh half of `backend_parity.rs`
+
+    Six cases over `active` plus `checkout_root`, rendering the row
+    order **and** the directory each of the three purposes resolves to,
+    on both engines. Four tests.
+
+    **The agreement check is not the load-bearing one.** Spell
+    `NULLS FIRST` on both engines and it stays green while all six cases
+    resolve a tree upstream does not — the *hand-written key list blinds
+    both sides* shape, one clause over. So the second test computes the
+    order in Rust from the fixture and holds each arm to it, with
+    `nulls_last = true` because that is SQLite's placement. Measured:
+    that sabotage fails exactly one arm of the sixteen and it is this
+    one.
+
+    **The third is the half's premise, measured rather than
+    remembered.** `NULLS LAST` is a reproduction only while the two
+    engines really do put a NULL at opposite ends of a `DESC` sort, and
+    that fact lives in two servers rather than in this tree. *Four
+    premise guards in `tree_parity` still hold a remembered
+    measurement* is a standing gap and this half declines to add a
+    fifth: the bare clause runs on both arms every gate pass and prints
+    both ends — `sqlite [900702, 900703] (NULL last), postgres [900703,
+    900702] (NULL first)`.
+
+    **The fourth cannot be derived from the other three**, which is the
+    whole reason it exists. After the fix every case agrees on both
+    arms, so nothing in the comparison can say whether a case still
+    *distinguishes* the two placements. It recomputes that by running
+    `resolve` over both orders.
+
+    ### The guard caught this entry's own author, and the two sets are
+    why
+
+    The first draft had **one** declared set and computed it off a
+    rendering holding the order and the resolution together. It named
+    four cases; the guard reported five. The fifth was
+    `the-kind-filter-decides`, whose doc comment said in so many words
+    that the order "cannot" decide there — and the order does change,
+    the `kind` filter simply picks the same row out of either end of it.
+
+    So the half now carries two sets and the distinction they draw is
+    its subject:
+
+    ```text
+                                       order moves   directory moves
+    two-unowned-edit-trees                 yes             yes
+    the-kind-filter-decides                yes              no
+    two-nulls-tie-and-id-breaks-it         yes             yes
+    the-newest-tree-is-gone                yes             yes
+    a-scratch-tree-wins-the-last-resort    yes             yes
+    no-null-sort-key-at-all                 no              no
+    ```
+
+    Five of six and four of six, each recomputed from the two
+    placements, with the second required to be a strict subset of the
+    first — a case moving its answer without moving its order would mean
+    `resolve` had stopped reading the sequence — and required to be
+    *strictly* smaller, so that at least one case separates a reversed
+    listing from a command reading another tree. Neither number is
+    visible from the agreement check, because after the fix all six
+    agree.
+
+    ### The case worth reading
+
+    `a-scratch-tree-wins-the-last-resort`. A `scratch` row with no date
+    and an `edit` row with one, no canonical tree, no session: under a
+    NULL-first order `Purpose::Build` and `Purpose::Scan` both return
+    the **scratch** tree, which upstream describes as "throwaway; NEVER
+    resolved to, only usable when named explicitly". `checkouts.rs` does
+    not filter `scratch` out of `rows` on the way in — by design,
+    because the last-resort branch is the one it may win — and a
+    NULL-first engine is what puts it at the head.
+
+    `Purpose::Edit` is unmoved there, and that is worth stating rather
+    than smoothing over: the `edit` bucket holds one row either way. The
+    three purposes do not fail together, so a half rendering only one of
+    them would have scored this case as agreement.
+
+    ### What the fixture owns, and the row that had to be added
+
+    The NULL is this half's own input and has to be: the live column is
+    `TEXT NOT NULL DEFAULT (datetime('now'))` and **0 rows are NULL or
+    blank**, re-measured 2026-12-24. So `CHECKOUT_SCHEMA` is the live
+    table with that `NOT NULL` removed, which is what the mirrored
+    subset declares — `checkout_at` is a sort key there and needs no
+    constraint. Declaring it the live way on the SQLite arm would have
+    made the comparison impossible to state rather than merely hard to
+    reach.
+
+    `is_dir` is declared and not `stat`ed — a leaf ending `-gone` is the
+    absent directory — which is available because `resolve` is pure
+    where upstream's `os.path.isdir` is a call inside the decision. The
+    first draft of `the-newest-tree-is-gone` had **two** rows: with two,
+    the absent one is skipped under both orders and the answer is the
+    same either way. It has three because of that, and the guard
+    asserting two extant rows per gone-case is what found it — *a
+    fixture whose two orders agree*, caught by a check rather than by a
+    reading, for the third step running.
+
+    **No session on any row, and that is an argument rather than a
+    convenience.** `checkouts_one_edit_per_session` is a partial UNIQUE
+    index on `(project_id, session_id)` over active `edit` rows, so
+    `resolve`'s step 1 — a tree this session owns — can match at most
+    one row and has no `[0]` to take. An order cannot decide it. Every
+    row is therefore unowned and `is_live` is a closure that **panics**,
+    which turns the argument into something a test would report if it
+    stopped holding.
+
+    ### Six claims in four files said this was open, and the count was
+    wrong twice
+
+    Read against the source rather than diffed against each other, which
+    is step 84's rule:
+
+    ```text
+    where                           said
+    README, Known gaps              "Not closed here"
+    README, step 44's entry         "so it is still exposed"
+    README, step 69's entry         "`checkouts::active`'s still-open
+                                    `DESC`-on-a-nullable-column problem"
+    edittree.rs, step 44's doc      "does *not* say `NULLS LAST`, so it
+                                    is still exposed"
+    status.rs, `vcs_merges`' doc    "`checkouts::active`'s open
+                                    `DESC`-on-nullable problem"
+    backend_parity.rs, NEVER_RECON- "nothing here orders by a nullable
+    CILED_M's comment               column"
+    ```
+
+    The first draft of that table said **four** and attributed two of
+    them to the wrong steps — step 63 for what is step 44's entry, step
+    70 for what is step 69's. All three errors came from the same
+    shortcut: the list was built from one `grep` for `active()` and the
+    attributions from arithmetic on a line number rather than from
+    looking. `status.rs` spells it `checkouts::active` and was missed;
+    `backend_parity.rs` says neither and was missed twice.
+
+    Each was corrected where it stands rather than deleted. These are
+    not step 85's numerals: a claim with a subject whose value has
+    changed is worth keeping as a record of the change, where a stale
+    count is worth nothing. The last row is the one with a twist —
+    `NEVER_RECONCILED_M`'s comment was *right* when written, and the
+    reason it gave for saying so ("a target that compares two engines
+    over a function returning three `Option`s should be the place that
+    says so") is the argument this half exists by. Credited there rather
+    than overwritten.
+
+    **Two counts my own change made stale**, which is a different kind
+    and is listed apart. `backend_parity.rs`'s module doc said "The five
+    are not the same kind of comparison" while describing six halves —
+    stale since step 82 and deleted rather than corrected, step 85's
+    rule, since nothing reads it. And `justfile`'s `backend-test`
+    comment said "the thirteen tests" and put the gap to `write-test` at
+    "a factor of three or four". Re-measured, five consecutive runs with
+    nothing to rebuild: **2.07 / 2.13 / 1.94 / 2.13 / 2.12 s** for
+    sixteen tests, where thirteen were 1.47 s. The gap is stated as the
+    pair — 1.94-2.13 s against `write-test`'s recorded 4-6 s — and not
+    as a quotient, because only one half of it was re-measured and a
+    ratio would hide which.
+
+    ### And three more the commit run found, in this step's own code
+
+    This entry was written before the commit landed — *commit before
+    writing the README entry*, for the fifth step running — and the run
+    that landed it on 2026-12-25 re-derived its claims against the source
+    first. Three
+    of them were wrong, all three in `backend_parity.rs` and all three
+    contradicted by *this very entry*:
+
+    ```text
+    where                        said                      is
+    half's section comment       "the tree `file where`     `file where` only;
+                                 probes and `vcs status`   `vcs status` has no
+                                 reports on ... two         caller and no sweep
+                                 commands"                 row at all
+    agreement test's doc         "`file where` and `vcs     same
+                                 status` have sweep rows"
+    `is_dir` section comment     "Two cases need it"        one case carries an
+                                                           absent path
+    ```
+
+    The first two are the draft sentence the paragraph above says was
+    dropped — **dropped from the entry and left standing in the code**,
+    which is *a correction can be half-applied* with the halves in two
+    different files. A reader of the test would have come away with the
+    claim the entry exists to deny. The third is a count nothing reads,
+    replaced with the case's name and with what the guard actually
+    requires (at least one such case, two surviving extant rows in each)
+    rather than with "one".
+
+    A fourth was imprecise rather than false: `CHECKOUT_SCHEMA`'s doc
+    called itself "the live table with the sort key's `NOT NULL`
+    removed" when the subset drops **two** — `kind` is
+    `TEXT NOT NULL DEFAULT 'scratch'` live, and
+    `no-null-sort-key-at-all` carries a NULL `kind` on purpose. Restated
+    as what it is, the subset's own declaration, and verified column for
+    column against `001_read_subset.sql` and the live DDL.
+
+    The live measurements were re-taken rather than trusted:
+    `checkout_at` is `TEXT NOT NULL DEFAULT (datetime('now'))`, **0** of
+    the table's rows are NULL or blank, 0 active rows are tied on the
+    sort key, and `file where`'s `INVOCATIONS` rows are still **eight**.
+    `backend-test` was re-timed independently, five more consecutive
+    runs: **1.91 / 2.10 / 1.97 / 1.91 / 2.16 s** wall against the
+    justfile's recorded 1.94-2.13 s, which is the same interval to
+    within the spread of either sample — so that figure stands as
+    written. Every figure this entry quotes held; what did not hold were
+    three prose claims no number guarded, which is the argument for
+    guarding one where it can be done cheaply and the reason the
+    `is_dir` count was replaced with a name rather than a smaller
+    numeral.
+
+    ### The sabotages
+
+    Each applied, verified applied against a pre-sabotage copy, run,
+    reverted, and the file compared byte-for-byte afterwards. The arm
+    counts are of the sixteen Postgres-gated tests plus the six hermetic
+    ones.
+
+    ```text
+    sabotage                                        result
+    revert `NULLS LAST` in `active`                 FAILED, 2 arms
+    `NULLS FIRST` in `active`, so both engines      FAILED, 1 arm — and it is
+      get the same wrong order                      the rule check, with the
+                                                    agreement check still green
+    `active_order` drops the `id DESC` tie-break    FAILED, 1 arm
+    `active_order` stops filtering `is_active`      FAILED, 2 arms
+    `the-newest-tree-is-gone` loses its middle row  FAILED, the hermetic guard
+    ```
+
+    The second row is the one the half was designed around and the only
+    one whose value is the *shape* of the failure rather than the fact
+    of it: one arm red and the other green is the signature of two
+    engines agreeing about a wrong answer, which no cross-engine
+    comparison can see by itself.
+
+    **The harness's own guard was exercised rather than assumed.** Step
+    86's sabotage table was written by a run whose four `drift_view`
+    sabotages had silently not applied, so this one refuses to proceed
+    unless the pattern occurs exactly once *and* the file really
+    changed, and a deliberate control — a pattern that is not in the
+    file — printed `!! SABOTAGE DID NOT APPLY` and ran nothing. Both
+    files hashed identical to their pre-sabotage copies at the end.
+
+    **And all five were re-run from scratch by the commit run**, by a
+    second harness that shared no code with the first, because a
+    sabotage table written by a run that never reached the gate is a
+    table nobody has checked. Every row reproduced with the arm count
+    it states and the *named* test it states — the two `checkouts.rs`
+    rows three times each, since *a sabotage can be plan-dependent* and
+    an unstable row has to be reported as a condition rather than a
+    number. All three runs of each agreed. The control fired again on a
+    pattern absent from the file.
+
+    The named failures, which the table above compresses to counts:
+
+    ```text
+    sabotage                     failed
+    revert `NULLS LAST`          each_checkout_arm_... + the_two_checkout_arms_...
+    `NULLS FIRST` both engines   each_checkout_arm_... only
+    drop the `id DESC` tie-break each_checkout_arm_... only
+    stop filtering `is_active`   each_checkout_arm_... + the_bare_desc_...
+    gone-case loses its middle   the_checkout_cases_hold_the_shapes_... only,
+      row                        with all sixteen Postgres arms still green
+    ```
+
+    The last two rows are the ones the counts hid. Row 4's second arm is
+    the **premise** test and not the agreement test, which is the sharper
+    result: dropping the `is_active` filter from the rule makes the
+    fixture stop demonstrating the placement at all. And row 5 is the
+    *fixture whose two orders agree* signature in full — a hermetic guard
+    red while every cross-engine comparison in the file is green.
+
+    ### What is not done
+
+    **No sweep row, and there cannot be one.** The sweep diffs the port
+    against Python over the live database, and the live database holds
+    no NULL `checkout_at` for either side to read. `file where`'s eight
+    rows go on agreeing exactly as they did, on both the Python sweep
+    and `sweep-pg`. That is *the cross-backend sweep catches what the
+    Python diff cannot* at its sharpest: this divergence is invisible to
+    all three sweeps at once and visible only to a generated row.
+
+    **The CPython `resolve` run is a one-off, not a standing arm.** What
+    stands is narrower and is stated rather than implied: the *engine*
+    fact — SQLite puts a NULL last on a `DESC` — is pinned against
+    CPython every gate pass by `tree_parity.rs`'s
+    `the_tie_break_is_confined_to_rows_python_leaves_unordered`, whose
+    corpus carries a three-member tie group with a NULL key and whose
+    comparison includes the sequence of groups. Same column, same
+    clause, one query over. What no standing check holds is that
+    `CheckoutRepository.resolve` returns that row, because that needs an
+    oracle driving the interpreter over a generated `checkouts` corpus
+    with real directories on disk — a target rather than a case table,
+    and a second item.
+
+88. **Written and landed 2026-12-25** — **the oracle for which
+    directory a command reads**, which is the second item the paragraph
+    directly above nominates, quoted into the new target's own header so
+    the terms it was set on travel with it.
+    `crates/templedb-db/tests/checkout_parity.rs`: 17 generated SQLite
+    databases, each with real directories on disk, 3 purposes, 5 tests.
+    No change to any shipped function — this step adds a check and finds
+    two divergences for the next one.
+
+    ### What was missing, stated as the thing the old half cannot do
+
+    `backend_parity.rs`'s seventh half compares two **engines** over the
+    port's own rule: it computes the expected order in Rust from the
+    fixture and holds both arms to it. Nothing in it asks upstream, so
+    it can be green over a rule that is wrong — *a hand-written key list
+    blinds BOTH sides*, with the port's `active_order` as the key list —
+    and step 87's evidence that the rule is not wrong was a CPython run
+    done by hand on 2026-12-24 and then discarded. The new target is the
+    standing version of that run.
+
+    ### Three arms, because three different things are being asked
+
+    The reference is driven **as it ships**: `resolve(project_id,
+    purpose)` with no `session_id` argument and `quiet` left at its
+    default, which is how `SyncManager.get_checkout_row` — the one
+    caller behind thirteen call sites — invokes it. So the session comes
+    from the environment on both sides, and three cases carry the three
+    shapes `TEMPLEDB_SESSION_ID` / `TEMPLEDB_SESSION` can take. One of
+    them is the name branch, which `checkouts.rs`'s own comment calls
+    "the branch no byte diff reaches".
+
+    ```text
+    arm                      diffs                             cases
+    resolves_the_row         the row per purpose, AND the      17
+                             sequence it was taken from
+    roots_the_directory      SyncManager.get_checkout_path     17
+                             against `checkout_root`
+    upstreams_..._query      upstream's own SELECT, sliced     1 run,
+                             out of resolve's source           no database
+    ```
+
+    The sequence is in the first arm and not an arm of its own because
+    the two are one claim about one query, and the separation `resolve`
+    hides runs the other way: it takes `[0]` of whichever bucket it
+    filtered into, so a reversed listing that still resolves the same
+    row is a difference this comparison reports. The row is identified
+    **by its path** rather than by exporting `resolve` —
+    `UNIQUE(project_id, checkout_path)` makes a path name at most one
+    row, and widening the library's surface for a test is the one trade
+    this port does not make.
+
+    The second arm exists because it is the only one that reaches the
+    `repo_url` fallback, and that is not a corner: 14 of the 26 live
+    projects have no active `checkouts` row at all, so for more than
+    half the live corpus the fallback *is* the answer and the first arm
+    sees `<none>`.
+
+    ### The third arm is the one the step turns on
+
+    It slices upstream's `SELECT` out of `CheckoutRepository.resolve`'s
+    own source with `inspect.getsource` and asserts
+    `checkouts::active`'s clause is that clause plus exactly the two
+    documented additions — `NULLS LAST` and `id DESC`. Restating
+    upstream's `ORDER BY` in the test instead would have been the key
+    list again, one clause over.
+
+    **Measured, and it is why the arm exists**: reverting `NULLS LAST`
+    and deleting the `id DESC` tie-break are **invisible to both
+    comparison arms**. SQLite answers identically either way — which is
+    exactly what made spelling the clause a reproduction in step 87 — so
+    the two oracles that diff against CPython cannot see the clause at
+    all, and this arm is the only thing in the tree that can from the
+    Python side. It costs one interpreter start and no database.
+
+    ### The sabotages
+
+    Each applied, verified applied against a pre-sabotage copy, run,
+    reverted, and the file compared byte-for-byte afterwards; all
+    restored identical. `cp` = the two CPython-comparison arms and how
+    many went red, `q` = the query arm, `h` = the two hermetic guards.
+
+    ```text
+    sabotage                                      cp       q    h
+    CONTROL: a pattern absent from the file       -- did not apply --
+    revert `NULLS LAST` in `active`               ok      RED   ok
+    drop the `id DESC` tie-break                  ok      RED   ok
+    the edit bucket stops filtering `extant`      RED,2   ok    ok
+    `Purpose::Scan` adopts, like `Edit`           RED,2   ok    ok
+    the `TEMPLEDB_SESSION` branch stops resolving RED,2   ok    ok
+    `checkout_root` stops refusing a `://` URL    RED,1   ok    ok
+    the only `scratch` row becomes an `edit` row  ok      ok    RED
+    the NULL `checkout_at` case gains a date      ok      ok    RED
+    two active rows tie on `checkout_at`          RED,1   ok    RED
+    ```
+
+    Rows 1 and 2 are the result above. Row 6 is red in the *root* arm
+    only, which is that arm's stated reason met: the `://` guard lives
+    in a branch `resolve` does not have. Rows 7 and 8 are the *fixture
+    whose two orders agree* signature in full — every comparison green
+    while the table has quietly stopped carrying its input.
+
+    **The counter was wrong first, and it mattered.** The first harness
+    counted occurrences with `grep -F -c`, which counts *lines holding* a
+    pattern and treats an embedded newline as a second pattern, so a
+    multi-line anchor was scored by whichever line matched either half —
+    18, and then 5, for a pattern occurring once. `perl`'s `s///` without
+    `/g` then replaces only the first, which is a half-applied sabotage
+    reported as applied: step 86's failure reached by a different road.
+    The whole table was re-run under a counter that counts matches. The
+    control — a pattern that is not in the file — printed
+    `!! SABOTAGE DID NOT APPLY` and ran nothing, both times.
+
+    **And one run was killed mid-sabotage.** The re-run hit a ten-minute
+    cap with sabotage 5 applied and unreverted, leaving `checkouts.rs`
+    holding `ended_at IS NOT NULL`. Restored from the pre-sabotage copy
+    and then **verified against the database's own copy** rather than
+    against that backup — `templedb file cat` piped to `sha256sum`,
+    equal at `3349270ba9624051` — because a backup taken by the harness
+    that died is not independent evidence of what the file should hold.
+
+    ### The sabotage that found a hole in this step's own guard
+
+    An eleventh was run and it was **green in all five arms**: give
+    `an-owned-edit-tree-whose-directory-is-gone` its directory back and
+    nothing fails. The owned tree becomes extant, both implementations
+    return it, and the case has stopped asking the thing it exists for —
+    whether `extant` runs *before* the session test. A port that tested
+    ownership first would hand a caller a directory that is not there,
+    and after that one-word edit no arm in the target would have said so.
+
+    Two things were wrong, and they fail differently:
+
+      * the coverage guard enumerated "a directory that is absent", and
+        two other cases still satisfied it;
+      * the disk guard counted absent **leaves** and required three,
+        while the claim its own message makes is about three **cases** —
+        and `no-directory-exists-at-all` carries two leaves by itself, so
+        three leaves were reachable from two cases.
+
+    Fixed as the two separate claims they are: the coverage guard now
+    names the conjunction — an `edit` row, absent from disk, owned by a
+    live session, in a case that pins that session — and the disk guard
+    counts cases. Re-run: the sabotage now fails **both** hermetic
+    guards and still no comparison arm, 1 run, which is the right shape
+    for a fixture defect.
+
+    ### Two divergences, found by a generated row and invisible to every sweep
+
+    Both are in `checkout_root` and both are recorded in *Known gaps*
+    with their measurements. Neither is closed here, for step 87's own
+    rule about step 44's one-token edit: it is a behaviour change to a
+    command with eight sweep rows, the faithful fix is a `pathlib`
+    reimplementation rather than a `trim_end_matches`, and it wants its
+    own measurement. **Nominated as the next step.**
+
+    The first: upstream returns `str(Path(...))` and this port returns
+    the stored string, in *both* branches — the resolved row's
+    `checkout_path` and the `repo_url` fallback. Measured through the
+    new oracle itself, so both sides are a run rather than a reading:
+
+    ```text
+    repo_url            cpython get_checkout_path   this port
+    /tmp//cp-measure/   /tmp/cp-measure             /tmp//cp-measure/
+    ""                  <none>                      (empty)
+    ```
+
+    The second line is a different defect wearing the first one's
+    clothes, which is why *Known gaps* carries two entries: upstream's
+    guard is `if self.repo_url:`, falsy for `''`, so an empty string
+    skips the fallback and raises exactly as a NULL does. This port's
+    guard is `!u.contains("://")`, and `''` contains no `://`.
+
+    `resolve` is **not** affected, and the two arms disagreeing about
+    where this lives is the evidence for the split: the same CPython run
+    returned `'/tmp/cp-proto/norm/'` from `resolve` and
+    `'/tmp/cp-proto/norm'` from `get_checkout_path`.
+
+    **Live exposure is 0 for both**, re-measured 2026-12-25. Of the 119
+    `checkouts` rows, 0 carry a trailing slash, a `//`, a `.` or `..`
+    component, an empty path or a relative one; of the 15 projects whose
+    `repo_url` is not a URL, 0 carry any of those, and 0 of the 26
+    projects carry an empty one. So the Python sweep, `sweep-pg` and the
+    cross-backend sweep all agree whether the normalisation is there or
+    not. It reaches a shipped command —
+    `where_view::templedb_mirrors` joins the root to the path and Rust
+    keeps a `//` where `pathlib` collapses it — and it does **not** reach
+    the dedup, which is worth saying rather than leaving to be inferred:
+    both purposes take the `repo_url` fallback or neither does, so the
+    two labels cannot be split by this.
+
+    ### A *Known gaps* claim that was wrong for the length of a layer
+
+    *`file where` resolves two of Python's four checkout purposes* named
+    `PURPOSE_SCAN` as one of the two that were missing. `Purpose::Scan`
+    has existed since step 4 of the tree layer, with
+    `working_state_staleness` as the caller the module note made the
+    condition for having it — so the variant arrived exactly as designed
+    and the sentence was never revisited. It is three of four, and
+    `PURPOSE_WRITE` is the one that is absent. Corrected where it stands
+    rather than deleted, step 84's rule, because the subject's value
+    changed. Found by this step rather than by a reading of it: the
+    oracle compares all three purposes and would have had nothing to say
+    about a port with two.
+
+    ### Cost, and the number it corrected
+
+    Five consecutive runs with nothing to rebuild: **2.97 / 3.01 / 3.09
+    / 3.10 / 3.13 s**. `just checkout-oracle` is in `check` **and** in
+    `check-all` — *`check-all` is not `check`*, and the two recipes
+    re-list every dependency — placed before `status-oracle` because it
+    is the cheaper and needs strictly less: three tables against ten,
+    and no `--refresh` write anywhere in it.
+
+    Re-timing the recipe it now sits in front of corrected a number
+    nothing checks. The justfile called `status-oracle` "a nine-second
+    check"; three consecutive runs give **25.39 / 25.79 / 26.21 s**. The
+    comment is restated with no numeral rather than a bigger one, since
+    what the sentence is for is the two orders of magnitude against
+    `tree_parity`'s 1,580 s, and that does not decay.
+
+    ### What is not done
+
+    **No tie case, and the guard says so rather than nobody having
+    looked.** Upstream has no tie-break, so for two rows sharing a
+    `checkout_at` its answer is whatever order SQLite happens to return,
+    and an arm over that would pin an unspecified behaviour. The
+    coverage guard therefore asserts that **no** case holds a tie — on
+    `checkout_at`, and on two NULLs, which is the same tie one column
+    over and which the first draft's `filter_map` dropped before the
+    dedup could see it. Forcing a tie turns the comparison arm red, 1
+    run, which is what says the exclusion is a real restriction rather
+    than a convenience.
+
+    **No sweep row, and there cannot be one.** Every input here is a row
+    or a directory the live database and the live disk do not hold. The
+    eight `file where` rows go on agreeing exactly as they did.
+
+    **`PURPOSE_WRITE` is still absent**, so the refusal it exists for is
+    still unported and this target cannot ask about it. That is the
+    entry corrected above, now with one item in it instead of two.
+
 ### The verdict that had no caller
 
 `classify_edit_tree` answers one question — may this edit workspace be
@@ -23685,8 +25802,14 @@ and every one of them a statement nothing in this repository could
 contradict. Not one was written carelessly, which is the pattern worth
 acting on: these are not mistakes of attention.
 
-**What a claim is.** Twenty-four of them, each an English fragment that
-sits immediately beside a number:
+**What a claim is.** Twenty-seven of them, each an English fragment that
+sits immediately beside a number — and since step 83 the last one
+is the first that is not an entry in `CLAIMS`, for the reason given
+under the table. Which ordinal that is stopped being written here at
+step 88: it had to be recounted twice in two steps, it is derivable
+from the table immediately below it, and *prose counts go stale* —
+"the twenty-fifth" was right for four days and is the kind of numeral
+this very section exists to argue against.
 
 | the claim | counts |
 |---|---|
@@ -23702,13 +25825,28 @@ sits immediately beside a number:
 | ``N in `tests/gate_parity.rs` `` | that target's non-`#[ignore]`d tests |
 | ``N in `tests/doctor_parity.rs` `` | that target's non-`#[ignore]`d tests |
 | ``N in `tests/backend_parity.rs` `` | that target's non-`#[ignore]`d tests |
-| ``N more are `#[ignore]`d because they need `python3` `` | the six interpreter oracle targets' ignored tests |
-| ``N drive CPython's `difflib` ``, ``… `sqlite3` ``, ``… `importer.scanner` ``, ``… `FileScanner` ``, ``… `VCSService` `` and ``… `EntityCommands` `` | each oracle target |
+| ``N in `tests/checkout_parity.rs` `` | that target's non-`#[ignore]`d tests |
+| ``N more are `#[ignore]`d because they need `python3` `` | the seven interpreter oracle targets' ignored tests |
+| ``N drive CPython's `difflib` ``, ``… `sqlite3` ``, ``… `importer.scanner` ``, ``… `FileScanner` ``, ``… `VCSService` ``, ``… `EntityCommands` `` and ``… `CheckoutRepository` `` | each oracle target |
 | ``N more are `#[ignore]`d because they need a Postgres`` | `write_parity.rs` + `backend_parity.rs` |
 | ``N more is `#[ignore]`d because it needs the live database`` | `schema_subset.rs` |
 | ``N more are `#[ignore]`d because they need the installed `templedb` `` | `staged_parity.rs` + `message_parity.rs` + `doctor_parity.rs` |
 | ``N more are `#[ignore]`d because they need both at once`` | `gate_parity.rs` |
 | `unit tests (N)` | the total again, from the *Checks* table |
+| ``N checks the roster names`` | `doctor::CHECK_NAMES.len()` — not a test count, and not in `CLAIMS` |
+
+**The last row is the first claim here that counts something other
+than tests, and it is checked by its own test rather than by the table
+walk.** `CLAIMS` feeds one comparison function against one `Of` enum,
+both of which are about `#[test]` attributes; widening them to carry a
+single row about the invariant roster would make the enum a union of
+unrelated questions. So the arithmetic above still holds with `CLAIMS`
+at **twenty-six** and the table at **twenty-one rows** — twenty carrying
+one claim each and one carrying seven, totalling twenty-seven — and the
+difference of exactly one is this row. Stated rather than smoothed over,
+because the next reader to recount `CLAIMS` against this table will
+otherwise find a discrepancy and have no way to tell a deliberate one
+from the omissions three paragraphs below.
 
 The count in that first sentence said **"Ten"** until 2026-12-05 and
 **"Nineteen"** until 2026-12-09. Recounted on the first of those days:
@@ -24399,7 +26537,7 @@ ported", grouping them. They are not one gap. `_diff_working` and
 `_diff_staged` are both **pure database**: between them they read
 `vcs_working_state`, `project_files`, `file_contents`, `vcs_branches`,
 `vcs_file_states`, `vcs_commits` and `content_blobs`, every one of
-which has been in the 21-table subset since step 19. Neither touches a
+which has been in the mirrored subset since step 19. Neither touches a
 filesystem. The genuinely tree-dependent diff is a different thing
 again, and this README's section about it — *`vcs diff <proj> <file>`
 cannot ever show a diff* — is about the no-commits form and was never
@@ -24673,31 +26811,63 @@ write-path design document, because `doctor entities` inserts into
 so the entry was re-measured on 2026-10-29. The blocker is a different
 one and it is larger.
 
-**`doctor entities` was 44 checks on 2026-11-05 and is 55 today**, and
-the tense is the only thing step 73 changed about this table.
-Classified by what each one reads — **re-derived from the 44 method
-bodies on 2026-11-05**, which moved three of the five numbers:
+**`doctor entities` is 56 checks, and since step 84 the
+classification is code rather than prose.** `doctor::CHECK_SUBSTRATES`
+carries one bucket per roster name, read out of the check's own body;
+the buckets are the A–E this section has used since 2026-11-05 and the
+five per-bucket counts are in *Checks* above, where `gate_counts.rs`
+derives them from the constant. They are stated once in this README and
+checked where they are stated.
 
-| | checks |
+| | blocker |
 |---|---|
-| **A** — reachable from the mirrored 21-table subset | 17 |
-| **B** — need tables outside it | 10 |
-| **C** — ask SQLite about *itself*: `sqlite_master`, `pragma_foreign_key_check`, cr-sqlite's `pragma_function_list`, the `-wal` sidecar's size | 8 |
-| **D** — read a filesystem | 8 |
-| **E** — read the Python implementation's own argparse tree | 1 |
+| **A** | every table the check's query names is in the mirrored subset |
+| **B** | the query names a table outside it |
+| **C** | the *subject* is SQLite itself: an enumeration of `sqlite_master`, `pragma_foreign_key_check`, cr-sqlite's `pragma_function_list`, the `-wal` sidecar's size |
+| **D** | reads a filesystem |
+| **E** | reads the Python implementation's own argparse tree |
 
-The previous version of this table had one bucket of 15 where C, D and
-E now sit, and it was classified by reading check *names*. Two of its
-entries were wrong, and splitting the bucket reports a blocker it hid.
+The precedence is `E` > `C` > `D` > `B` > `A`, hardest blocker first.
+Three checks need it and the prose table never stated one, which is
+how two of its sentences came to contradict each other about the same
+name.
 
-**The eleven that arrived since are unclassified, and the count is now
-checked.** Step 73 needed the roster for `summary`'s doctor pane and so
-`doctor::CHECK_NAMES` exists, diffed against
-`EntityCommands().CHECK_NAMES` by `tests/roster_parity.rs`: the roster
-is 55 and this table sums to 44. The eleven are not re-bucketed here
-because step 73's subject was the pane, and re-deriving eleven method
-bodies is a second item — but the 44 can now be read as what it is, a
-measurement with a date on it, rather than as a claim about today.
+**What the prose cost, and the measurement that could not be checked.**
+The table was derived against a 44-name roster, the roster reached 56,
+and the twelve arrivals went unclassified for seven weeks with the
+whole gate green — step 73 made the tense honest, step 83 priced the
+difference at twelve, and three steps deferred the re-derivation as "a
+second item". Each deferral was correct in its own scope; what made the
+staleness survive is that nothing read the table. Step 84 re-derived
+all 56 rather than the twelve, because **the 44 were never recorded as
+a set** — only as five counts — so no reader could tell which names the
+old table held or where it put them. A number recounted later can only
+be checked against the thing it counted, and the thing it counted was
+not written down.
+
+**Three statements in it were wrong about today**, each found by
+reading a body rather than the prose:
+
+* **The subset is 27 tables, not 21**, and bucket A is defined by
+  membership in it — so the A/B line moved when the mirror grew and the
+  definition did not follow. `MIRRORED_TABLES` is `TABLES.len()`.
+* **`checkout_roles_are_unambiguous` was described two incompatible
+  ways**, in this section and in `doctor.rs`: *pure SQL* in one
+  paragraph and one of the four that *read a checkout tree* in another.
+  Its body is a query over three mirrored tables plus one
+  `Path(...).is_dir()` that filters which rows are compared, so it is
+  neither — it is **D**, and it reads no file content.
+* **Three of D read a checkout tree, not four**, which follows from the
+  above: step 26's tree-pinning harness unblocks three of them, and the
+  fourth never needed it.
+
+**`promoted_findings_are_reconciled` is in B**, as step 83 placed it.
+Its query is `agent_finding_promotions LEFT JOIN
+agent_session_sections`; neither table is in the mirrored subset, so it
+lands in the bucket this port cannot reach, and the arrival moves the
+bill in the direction that keeps the command deferred. Bucketed off the
+query rather than off the name, which is the correction the 2026-11-05
+re-derivation was and the rule step 84 applied to the other 55.
 
 **And the table cannot be brought current by addition.** Of the seven
 installed closures on 2026-12-15 the newest carries 55 names and the
@@ -24709,49 +26879,87 @@ roster loses names as well as gaining them, and a reader who read this
 table as a subset of today's roster could be wrong by name and not only
 by count.
 
-**Only 4 of the 8 in D read a checkout tree** — `checkout_matches_db`,
-`checkout_files_are_mode_locked`, `checkout_roles_are_unambiguous` and
-`generated_file_matches_generator`. The other four read roots no tree
-fixture covers: `~/.nix-profile` resolved into the store,
-`/nix/var/nix/profiles/system-*-link`,
-`~/.local/share/templedb/backups`, and
-`~/.local/share/templedb/fhs-deployments` for `st_mode`. So the
-tree-pinning harness of step 26 unblocks **four** checks here, not
-fifteen, and the README said fifteen for five weeks.
+**Re-measured 2026-12-23 by step 83, eight days later, and the spread
+had widened.** Seven installed closures again, but **four** distinct
+revisions of `cli/commands/entity.py` rather than six: the newest
+carries 56, two carry 55 with rosters identical to each other, and the
+oldest has neither `_checks()` nor the `CHECK_NAMES` property, so its
+roster is not readable at all by the mechanism `roster_parity.rs` uses.
+Revisions are counted by hashing the file, not by counting closures,
+for step 73's reason. This interval is the gaining direction only — one
+name arrived, none left — which does not weaken the paragraph above:
+the point is that departures happen, and step 73 measured one.
+
+**D is not one obstacle, and which root each of its members opens is
+`doctor::FILESYSTEM_ROOTS`** — one row per D check, data rather than a
+count, since 2026-12-24. Step 26's tree-pinning harness unblocks the
+`FsRoot::CheckoutTree` rows and nothing else there; the rest read a nix
+profile, a backup directory, `/proc`, or a path systemd names, and the
+harness that would unblock those is not step 26's. The figure is stated
+once, in *Checks* above, where `gate_counts.rs` derives it from the
+constant.
+
+**This paragraph is where step 84's own defect landed, which is why the
+constant exists.** By the end of that step it read "Only 3 of those in
+D read a checkout tree" and then named four checks; the roots it listed
+accounted for 8 of D's 11 members, with `/proc` absent and two checks
+reading it; and it closed by saying the harness unblocks **four**,
+contradicting the correction three sentences earlier in the same
+entry. Step 84 moved the A–E table out of prose for exactly this
+reason and left its own sub-table in prose, where it was wrong within
+the day. The original claim the paragraph was built on — *four-ish and
+not fifteen* — was and is right, and the README said fifteen for five
+weeks before step 84 found it.
 
 **C is blocked by the verification backend, not by the tree, and that
-is the harder constraint.** Those eight ask SQLite about itself. A
+is the harder constraint.** Those checks ask SQLite about itself. A
 mirrored Postgres has no `sqlite_master`, no `pragma_function_list` and
 no `-wal` sidecar, so there is nothing for the cross-backend digest to
 compare and nothing for the sweep to byte-diff. While C and D shared a
 row this read as one obstacle with one fix; they are two obstacles and
 the tree is the tractable one.
 
-**Two checks the old bucket counted as filesystem reads are pure SQL.**
+**One check the old bucket counted as a filesystem read is pure SQL.**
 `working_state_references_valid_files` is a `LEFT JOIN` orphan check
 over `vcs_working_state` and `project_files` — both already mirrored,
-portable today, and it is in A. `checkout_roles_are_unambiguous` is a
-query over `checkouts` plus exactly one `Path(...).is_dir()` liveness
-filter: no file content, no pinning, only directory existence.
+portable today, and it is in A.
+
+**This paragraph said "two" and the second was wrong.**
+`checkout_roles_are_unambiguous` is a query over `checkouts`,
+`projects` and `vcs_sessions` plus exactly one `Path(...).is_dir()`
+liveness filter — and that filter decides which rows get compared, so
+the check cannot run without a filesystem and is **D**, not A. The
+weaker claim this paragraph was reaching for is true and is the useful
+one: no file content, no pinning, only directory existence, which makes
+it the one member of D that step 26's harness was never needed for. The
+paragraph above listed the same name among the checks that read a
+checkout tree, so one check was classified two incompatible ways in two
+files for seven weeks — and nothing compared the two sentences, because
+nothing compared the bucket.
 
 **And one is unportable in principle rather than not yet.**
 `cli_help_is_populated` imports `cli.core` and walks argparse's
 `_choices_actions`; its subject is the Python CLI's parser tree, so
 there is no Rust statement of the invariant. "Arrives whole, late" is
-therefore not reachable either — at 43 of 44 the whole-set exit status
-is still not reproducible. That needs a decision about what
-`doctor entities` *means* in this port, which is a question the 17/12/15
-table never raised because it had nowhere to put the check.
+therefore not reachable either — one check short of the whole set, the
+exit status is still not reproducible. It is two checks short rather
+than one since `help_groups_cover_all_commands` arrived; both are E,
+and `roster_parity.rs`'s third arm pins that bucket against upstream's
+own `reads-code` in both directions. That needs a decision about what
+`doctor entities` *means* in this port, which is a question the
+17/12/15 table never raised because it had nowhere to put the check.
 
 One more is portable but is a project: `no_undefined_names` reads
 templedb's Python *out of `content_blobs`* rather than off the disk, so
 its substrate is mirrored and it sits in A — but running it means a
 Python parser and scope analyser in Rust.
 
-So a ported `doctor entities` would run 17 of 44 and print
-`(not ported)` 27 times. That is `summary`'s shape at a ratio that
+So a ported `doctor entities` would run 22 of 56 and print
+`(not ported)` 34 times — the pair of counts rather than a percentage,
+which is this README's rule for a ratio, and the figures were 17 of 44
+while the roster was 44. That is `summary`'s shape at a ratio that
 inverts its argument: `summary` is seven panes of nine and names what
-is missing, and this would be 39% ported and would mostly be naming.
+is missing, and this would mostly be naming.
 Its exit status is `0 if not problems else 1` over the **whole** set,
 so a partial run cannot reproduce the one part of a diagnostic command
 a script actually reads.
@@ -27371,8 +29579,11 @@ port has a `PgWriter` — and the first half, while true, was never the
 obstacle. Measured in step 22: `doctor entities` is 44 checks, 15 of
 which read something that is not a database — a figure the 2026-11-05
 re-derivation split into 8 engine checks, 8 filesystem checks and 1
-that reads argparse, of which only 4 read a tree. See *Why `doctor
-entities` is not a command this port can have*. `doctor history`, the
+that reads argparse, of which only 4 read a tree — three, corrected by
+step 84, and the roster has moved twice since, so read the figures off
+`doctor::CHECK_SUBSTRATES`, and which root each filesystem check opens
+off `doctor::FILESYSTEM_ROOTS`, rather than from this sentence. See *Why
+`doctor entities` is not a command this port can have*. `doctor history`, the
 subcommand the same paragraph dismissed as "a single `SELECT` over a
 table nothing else needs yet", is ported and byte-identical — and the
 table is `invariant_checks`, which `summary` has been reading since

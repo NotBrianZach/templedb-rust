@@ -168,6 +168,46 @@ const CLI: &str = "templedb-cli";
 /// The total: every test `cargo test` runs without `--ignored`.
 const TOTAL: &str = " tests run by `cargo test`";
 
+/// The one claim here that is not a test count: how many invariants
+/// `doctor entities` defines.
+///
+/// Deliberately phrased so the numeral has nothing else beside it.
+/// Step 73's sentence put the figure next to the word "checks", which
+/// this README uses for about forty other things, and an anchor that
+/// short would have matched the wrong sentence rather than failed.
+/// See [`the_readme_states_the_roster_length_the_constant_holds`].
+const ROSTER: &str = " checks the roster names";
+
+/// The README's anchor for each A–E bucket, paired with the bucket it
+/// claims the size of.
+///
+/// Phrased as the *blocker* rather than as the letter, because an
+/// anchor has to be a phrase `locate` finds exactly once above
+/// `## Porting order` and the bare letters are not that. The letters
+/// themselves are checked in `doctor.rs`, against the enum.
+const SUBSTRATES: &[(&str, templedb_db::Substrate)] = &[
+    (
+        " reachable from the mirrored subset",
+        templedb_db::Substrate::Mirrored,
+    ),
+    (
+        " blocked on a table outside it",
+        templedb_db::Substrate::UnmirroredTable,
+    ),
+    (
+        " whose subject is SQLite's own engine",
+        templedb_db::Substrate::SqliteEngine,
+    ),
+    (
+        " that read a filesystem",
+        templedb_db::Substrate::Filesystem,
+    ),
+    (
+        " that read Python's own parser tree",
+        templedb_db::Substrate::PythonParser,
+    ),
+];
+
 /// The anchors that must add up to [`TOTAL`], in the order the
 /// sentence states them.
 ///
@@ -221,6 +261,13 @@ const TOTAL: &str = " tests run by `cargo test`";
 /// `tests/backend_parity.rs` — the sixth arrival the rule above
 /// predicts, and the first where the target already existed and gained
 /// its first hermetic test rather than arriving with one.
+///
+/// Twelve since step 88's `tests/checkout_parity.rs`, the seventh
+/// arrival the rule predicts and the first written *for* the rule
+/// rather than reconciled with it afterwards: its two hermetic arms —
+/// the case-table coverage guard, and the one that stats a
+/// declared-absent directory — were in the target before this list was
+/// touched.
 const BREAKDOWN: &[&str] = &[
     " in `templedb-db`'s library",
     " in `templedb-cli`'s,",
@@ -233,6 +280,7 @@ const BREAKDOWN: &[&str] = &[
     " in `tests/gate_parity.rs`",
     " in `tests/doctor_parity.rs`",
     " in `tests/backend_parity.rs`",
+    " in `tests/checkout_parity.rs`",
 ];
 
 /// Every present-tense count in README.md that is a function of this
@@ -332,6 +380,15 @@ const CLAIMS: &[Claim] = &[
         side: Side::Before,
         of: Of::RunIn(&["backend_parity"]),
     },
+    // Step 88, the seventh arrival the rule above predicts, and
+    // `RunIn` for the six entries above's reason: the target's other
+    // three tests drive the interpreter and these two are the case
+    // table's own guards.
+    Claim {
+        anchor: BREAKDOWN[11],
+        side: Side::Before,
+        of: Of::RunIn(&["checkout_parity"]),
+    },
     // Step 62 adds `status_parity` here rather than to the `installed
     // templedb` anchor below, and the distinction is the one the README
     // prose draws: that anchor is about the shipping **binary**, and
@@ -349,6 +406,7 @@ const CLAIMS: &[Claim] = &[
             "tree_parity",
             "status_parity",
             "roster_parity",
+            "checkout_parity",
         ]),
     },
     Claim {
@@ -410,6 +468,24 @@ const CLAIMS: &[Claim] = &[
         anchor: " drive CPython's `EntityCommands`",
         side: Side::Before,
         of: Of::IgnoredIn(&["roster_parity"]),
+    },
+    // The seventh interpreter oracle, 2026-12-25, and the second in
+    // this family to reach a *repository* rather than a service or an
+    // importer. Anchored on the class and not on
+    // `repositories.checkout_repository`, for `FileScanner`'s reason
+    // twice over: `locate` insists an anchor names exactly one place,
+    // the module is named in the *Checks* table's oracle list above
+    // `## Porting order`, and `classify_parity`'s own sentence already
+    // names it for the other half of the same file.
+    //
+    // `IgnoredIn` and not `AllIn` for `status_parity`'s reason: the
+    // target's two hermetic guards are counted by the `BREAKDOWN` entry
+    // above, so `AllIn` here would claim 5 against a part of the 68
+    // that is 3.
+    Claim {
+        anchor: " drive CPython's `CheckoutRepository`",
+        side: Side::Before,
+        of: Of::IgnoredIn(&["checkout_parity"]),
     },
     // Two targets since step 75, counted through one anchor, which is
     // the same call `staged_parity` and `message_parity` made below:
@@ -742,6 +818,157 @@ fn every_readme_count_matches_what_the_source_holds() {
          want the total a second way, then fix the prose. Per-target counts are:\n  {:?}",
         wrong.join("\n  "),
         by_target
+    );
+}
+
+/// The README's invariant-roster count is the roster's length.
+///
+/// # Why this is here and not in `CLAIMS`
+///
+/// Every other claim in this file is a count of `#[test]` attributes,
+/// so they share one measurement function and one table. This one
+/// counts something else, and bending `Of` to cover it would make the
+/// enum a union of unrelated questions for the sake of one row.
+///
+/// # Why it compares against the constant and not against upstream
+///
+/// `tests/roster_parity.rs` already diffs
+/// [`templedb_db::CHECK_NAMES`] against `EntityCommands().CHECK_NAMES`,
+/// and it needs the installed `templedb` and an interpreter to do it.
+/// Duplicating that here would make this target non-hermetic for a
+/// weaker reason. So the two guards are a chain: **this** link says the
+/// prose equals the constant, with no database and no interpreter, and
+/// `roster-oracle` says the constant equals upstream's list. Neither
+/// link states a number, which is the property *A hand-written key list
+/// blinds BOTH sides* asks for — the numeral lives in the README alone
+/// and both sides of each comparison are read at run time.
+///
+/// # The gap it closes
+///
+/// Step 73 wrote `the roster is 55` into the prose on 2026-12-15 and
+/// said in the same breath that the figure was "still prose and still
+/// unchecked". Upstream added a check on 2026-12-23 and the numeral was
+/// then wrong on **22 lines across 7 files** — README.md, `doctor.rs`,
+/// `summary_view.rs`, `roster_parity.rs`, `doctor_parity.rs`,
+/// `scratch_check.rs` and the justfile; see step 83 for the per-file
+/// split. All but one are unreachable from here: they are below
+/// `## Porting order`, or in a source comment, or illustrations and
+/// case names that step 83 deleted or de-numeralised rather than
+/// corrected. This pins the one that a reader of the *present-tense*
+/// prose would believe, and those deletions are what stops the rest
+/// coming back.
+#[test]
+fn the_readme_states_the_roster_length_the_constant_holds() {
+    let region = readme_region();
+    let says = claimed(&region, ROSTER, Side::Before);
+    assert_eq!(
+        says,
+        templedb_db::CHECK_NAMES.len(),
+        "README.md says {says} beside {ROSTER:?} and `doctor::CHECK_NAMES` holds {}.\n\
+         If `roster-oracle` is also red, upstream moved and the constant is what needs \
+         copying first — fix it there and this follows.\n\
+         If `roster-oracle` is green, the constant is current and only the prose is \
+         stale: edit the numeral in README.md.",
+        templedb_db::CHECK_NAMES.len()
+    );
+}
+
+/// The README's five bucket counts are the buckets' sizes.
+///
+/// # The same chain, one level up
+///
+/// [`the_readme_states_the_roster_length_the_constant_holds`] pins how
+/// many checks there are; this pins how they are classified. Both are
+/// the hermetic link of a two-link chain whose far end is
+/// `roster-oracle`, and neither holds a numeral: the five figures live
+/// in README.md alone and `doctor::substrate_count` recomputes them
+/// from `CHECK_SUBSTRATES` at run time.
+///
+/// # Why it is five anchors and not one
+///
+/// A sum would be cheaper and would check almost nothing — the five
+/// counts have to total the roster's length, and
+/// `doctor::tests::every_substrate_has_a_member_and_a_distinct_letter`
+/// already asserts that against the constant. Two buckets swapped, or
+/// a check moved from `B` to `A`, leaves every sum intact. `A` is the
+/// bucket that says *this port could run it today*, so a figure that
+/// drifts upward there is the one that would mislead a reader about
+/// what `doctor entities` still costs.
+///
+/// # The gap it closes
+///
+/// The A–E table was prose from 2026-11-05 to 2026-12-23 and nothing
+/// read it. It was measured against a 44-name roster, the roster
+/// reached 56, and the twelve arrivals went unclassified for seven
+/// weeks with the whole gate green — three steps deferred them as "a
+/// second item" and each deferral was itself correct, because nothing
+/// made the staleness visible. Step 83 then found a second
+/// classification of the same roster declared in upstream's own
+/// source and recorded that nobody had diffed the two. This is the
+/// hermetic half of acting on it; `roster_parity.rs`'s third arm is
+/// the half that asks upstream.
+#[test]
+fn the_readme_states_the_substrate_counts_the_table_holds() {
+    let region = readme_region();
+    for (anchor, substrate) in SUBSTRATES {
+        let says = claimed(&region, anchor, Side::Before);
+        let holds = templedb_db::substrate_count(*substrate);
+        assert_eq!(
+            says,
+            holds,
+            "README.md says {says} beside {anchor:?} and bucket {} ({substrate:?}) holds \
+             {holds}.\n\
+             If `roster-oracle` is also red, upstream moved: copy the new name into \
+             `CHECK_NAMES`, bucket it in `CHECK_SUBSTRATES` off its query, and this \
+             numeral follows.\n\
+             If `roster-oracle` is green, the classification is current and only the \
+             prose is stale — edit the numeral in README.md.",
+            substrate.letter()
+        );
+    }
+}
+
+/// The README's figure for what step 26's tree-pinning harness unblocks.
+///
+/// Phrased so the digits sit immediately before the anchor:
+/// `3 of them read a checkout tree's content or mode`. The obvious
+/// phrasing — *3 of those 11 read …* — would have made [`claimed`] pick
+/// up the `11`, which is a real trap and not a hypothetical one, because
+/// the sentence states both counts.
+const TREE_HARNESS: &str = " of them read a checkout tree's content or mode";
+
+/// The README's figure for what step 26's harness bought is the size of
+/// the set it bought.
+///
+/// # Why this is a sixth anchor rather than part of the five
+///
+/// [`the_readme_states_the_substrate_counts_the_table_holds`] pins how
+/// the roster is classified; this pins a split *inside* one of those
+/// buckets. `D` is not one obstacle — a checkout tree, a nix profile
+/// and `/proc` are three harnesses — and `doctor::FILESYSTEM_ROOTS` is
+/// where that split became data on 2026-12-24.
+///
+/// # The gap it closes
+///
+/// Step 84 moved the A–E table out of prose and into
+/// `CHECK_SUBSTRATES` because a table of five counts with no names
+/// under it cannot be checked. Its own paragraph about `D` stayed
+/// prose, and by the end of that step it said *three* while naming four
+/// checks and accounted for 8 of `D`'s 11 members. This figure is the
+/// one a reader would act on, because *what step 26's harness unblocks*
+/// is the only part of that paragraph that prices future work.
+#[test]
+fn the_readme_states_what_the_tree_harness_unblocks() {
+    let region = readme_region();
+    let says = claimed(&region, TREE_HARNESS, Side::Before);
+    let holds = templedb_db::fs_root_count(templedb_db::FsRoot::CheckoutTree);
+    assert_eq!(
+        says, holds,
+        "README.md says {says} beside {TREE_HARNESS:?} and `FILESYSTEM_ROOTS` holds {holds} \
+         `CheckoutTree` rows.\n\
+         If a `D` check was re-rooted, the numeral follows the table. If one arrived, \
+         `doctor::tests::the_filesystem_roots_are_bucket_d_in_order` is red as well and that \
+         is the one to read first — it names the check that has a bucket and no root."
     );
 }
 

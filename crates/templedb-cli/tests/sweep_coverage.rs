@@ -61,6 +61,28 @@ const UNSWEEPABLE: &[(&str, &str)] = &[
          a digest per table and exists to be compared against another run of itself.",
     ),
     (
+        "drift",
+        "the tree-against-database direction report, and a name only this port has. \
+         `templedb drift --help` fails on the other side, so there is nothing to diff. \
+         Upstream reaches the same verdict from three call sites — `admin checkout-gc`'s \
+         prune, `admin checkout-forget`'s guard and `vcs_service` — and prints the \
+         per-file lists at none of them. Exactly ONE reads `verdict['verdict']` alone, \
+         the `checkout-forget` guard; the other two print counts, and not the same \
+         pair — the prune prints `len(stale)` and `len(absent)`, `vcs_service`'s keep \
+         branch prints `len(has_work)` and `len(untracked)`. The first draft of this \
+         reason said two of the three read the word alone, which is wrong in the \
+         direction that flatters this command. So there is no Python output this \
+         rendering could be a rendering OF. The FACTS are pinned against CPython \
+         anyway, and more strictly than a sweep row would manage: \
+         tests/tree_parity.rs runs `CheckoutRepository.classify_edit_tree` over every \
+         registered tree and compares its six lists, its verdict and its error entry \
+         for entry, fenced on both the tree digest and a row fingerprint. What is \
+         unverified against Python is exactly the part Python does not have — the \
+         `ahead`/`unclear` split and the \
+         `points` line, both of which are this port's judgement over CPython's facts \
+         and are unit-tested in drift_view.rs.",
+    ),
+    (
         "materialize",
         "writes a tree, and Python has no `templedb materialize` to diff against — \
          `materialize_from_db` is a service method with five unported callers. Both \
@@ -362,8 +384,12 @@ fn every_exemption_gives_a_reason() {
 /// set of flags, which is the class of difference the audit found four
 /// of. The writes are exempt here for one fewer reason than above —
 /// `file set`'s surface *is* compared, because `--help` needs no write
-/// target — so the only exemptions are the three commands Python does
-/// not have at all.
+/// target — so the only exemptions are the commands Python does not
+/// have at all, which is the `no_counterpart` array below and nothing
+/// else. No numeral: this sentence said "the three" from before
+/// 2026-11-29, through `materialize` making it four and `drift` making
+/// it five, because a doc comment is read by no guard and the array it
+/// describes is three lines down.
 #[test]
 fn the_flag_surface_stage_covers_every_command_python_also_has() {
     let script = sweep_script();
@@ -373,18 +399,34 @@ fn the_flag_surface_stage_covers_every_command_python_also_has() {
         "only {} flag commands parsed",
         flag_commands.len()
     );
-    // The four with no counterpart on the other side. `file set` is
+    // The names with no counterpart on the other side. `file set` is
     // NOT among them: its flags are compared and nine of them have
     // left the allow-list that way.
     //
-    // `materialize` joined on 2026-11-29 and is the one entry here that
-    // is not a port-only *concept*: upstream has the behaviour, as
-    // `materialize_from_db`, and simply never gave it a command. So the
-    // absence of a flag surface to compare is upstream's shape rather
-    // than this port's invention, which is worth distinguishing — if
-    // `templedb materialize` ever exists, this entry is wrong rather
-    // than merely stale.
-    let no_counterpart = ["mirror", "state", "vcs commit-staged", "materialize"];
+    // No count in this comment, because the list below is the count and
+    // a numeral beside it is the thing `gate_counts.rs` exists to catch
+    // one file over. It said "four" from 2026-11-29 until `drift`
+    // arrived.
+    //
+    // Two of these are not port-only *concepts*, and the distinction
+    // matters because it decides whether a future `templedb <name>`
+    // makes the entry wrong rather than merely stale:
+    //
+    // * `materialize`, since 2026-11-29 — upstream has the behaviour as
+    //   `materialize_from_db` and never gave it a command.
+    // * `drift` — upstream has the behaviour as
+    //   `CheckoutRepository.classify_edit_tree`, reaches it from three
+    //   call sites, and prints no per-file list at any of them: the
+    //   verdict word alone at `checkout-forget`, and two counts each at
+    //   the prune and at `vcs_service` — different pairs. The answer
+    //   has a counterpart; the command does not.
+    let no_counterpart = [
+        "mirror",
+        "state",
+        "vcs commit-staged",
+        "materialize",
+        "drift",
+    ];
 
     let mut missing = Vec::new();
     for leaf in leaf_commands() {

@@ -209,7 +209,7 @@ const EXEMPT: &[(&str, usize, &str)] = &[
          `pub(crate)` reason as the four above, and keyed on the arm as \
          well as the case for `staged_parity.rs`'s reason rather than \
          `gate_parity.rs`'s: its two comparing tests run in parallel and \
-         both build the `three-live-two-retired-fifty-two-never-run` and \
+         both build the `three-live-two-retired-rest-never-run` and \
          `only-retired-rows` cases, so there is nothing serialising them \
          the way a shared Postgres project slug serialises that one. \
          `the_case_names_are_distinct` asserts the ten names are ten",

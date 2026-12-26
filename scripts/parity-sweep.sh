@@ -844,9 +844,27 @@ FLAG_COMMANDS=(
 #      which understated it by about 270. The blind spot is most of the
 #      surface, not one command.
 #   2. Commands only THIS PORT has: `vcs commit-staged`, `mirror`,
-#      `state`. `templedb <name> --help` fails on the other side, so
-#      there is nothing to compare. For commit-staged that is the
-#      intended consequence of not calling it `vcs commit`.
+#      `state`, `materialize`, `drift`. `templedb <name> --help` fails
+#      on the other side, so there is nothing to compare. For
+#      commit-staged that is the intended consequence of not calling it
+#      `vcs commit`. The authoritative copy of this list is
+#      `no_counterpart` in tests/sweep_coverage.rs, which a guard reads;
+#      this comment is prose and had drifted, omitting `materialize`
+#      from 2026-11-29 until 2026-12-24 and calling the remainder "the
+#      four" while the array held five.
+#
+#      Two of them have *facts* with a Python counterpart and no command
+#      to print them: `materialize` (`materialize_from_db`) and `drift`
+#      (`classify_edit_tree`, which `tests/tree_parity.rs` diffs over
+#      every registered tree -- its SIX lists, plus the verdict, the
+#      checkout_path and the error, which is nine fields and not "seven
+#      lists" as this comment claimed; `EditTreeReport` has six Vec
+#      members and they are countable in edittree.rs). What upstream has
+#      no form of is the printing -- its three call sites print the
+#      verdict word alone at `checkout-forget` and two counts each at
+#      the prune and at `vcs_service`, different pairs, and a per-file
+#      list at none -- so `drift` is port-only for the rendering and not
+#      for the answer.
 #   3. POSITIONAL arity, in either direction. The awk below reads the
 #      `options:`/`flags:` block and nothing else, so a positional
 #      that is required on one side and optional on the other is

@@ -750,8 +750,11 @@ pub struct ActiveMerge {
 /// NULL before everything in `ASC`, and `Option<String>`'s `Ord` puts
 /// `None` before every `Some`. The agreement is by construction rather
 /// than by a `NULLS FIRST` clause nobody can write here — and it is the
-/// opposite of `checkouts::active`'s open `DESC`-on-nullable problem,
-/// because the comparison never reaches either engine.
+/// opposite of the `DESC`-on-nullable problem `checkouts::active` had
+/// until step 87, because the comparison never reaches either engine.
+/// That one needed a clause spelled in SQL and a cross-engine case table
+/// to hold it; this one cannot have either, and gets the same answer
+/// from `Option`'s `Ord`.
 ///
 /// # The tie-break is this port's own
 ///

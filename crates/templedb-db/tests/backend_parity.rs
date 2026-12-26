@@ -1,13 +1,15 @@
 //! The reads whose two backend arms could disagree, each over inputs
 //! the live mirror has never held.
 //!
-//! Six case tables, one per function: [`CASES`] for
+//! Seven case tables, one per function: [`CASES`] for
 //! `invariant_results`, [`FLEET_CASES`] for `fleet_reconciles`,
 //! [`GRAPH_CASES`] for `entities.rs`'s `membership`, [`SEARCH_CASES`]
 //! for `search.rs`'s term escaping and the prefilter column it reads,
-//! [`HYGIENE_CASES`] for `summary.rs`'s `hygiene`, and
+//! [`HYGIENE_CASES`] for `summary.rs`'s `hygiene`,
 //! [`SEARCH_TERM_CASES`] for `entity search`'s
-//! `LOWER(label)`/`LOWER(external_ref)` LIKE. The arrangement
+//! `LOWER(label)`/`LOWER(external_ref)` LIKE, and [`CHECKOUT_CASES`] for
+//! `checkouts::active`'s `ORDER BY` on a nullable column. The
+//! arrangement
 //! is this target's name — the question is "do the two arms agree", not
 //! "what does one function do" — and the third table is where that
 //! naming stops being a convenience: `membership` is not in
@@ -31,13 +33,18 @@
 //! `fleet_reconciles` half has its own, at [`FLEET_SCHEMA`] onward, the
 //! `membership` half its own at [`GRAPH_SCHEMA`] onward, the
 //! escaping half its own at [`SEARCH_SCHEMA`] onward, the `hygiene`
-//! half its own at [`HygieneCase`] onward, and the `entity search` half
-//! its own at [`TermColumn`] onward. Every argument in a
+//! half its own at [`HygieneCase`] onward, the `entity search` half
+//! its own at [`TermColumn`] onward, and the `checkouts::active` half
+//! its own at [`CHECKOUT_SCHEMA`] onward. Every argument in a
 //! later half that is a repeat of an earlier one says so rather than
 //! restating it.
 //!
-//! The five are not the same kind of comparison, and the difference is
-//! worth a line each because it changes what a green run means. The first
+//! They are not the same kind of comparison, and the difference is
+//! worth a line each because it changes what a green run means. (This
+//! sentence said "the five" from step 82 until step 87, by which time it
+//! described six halves and now seven. The numeral is deleted rather
+//! than corrected — step 85's rule — because nothing reads it and the
+//! list below is the thing that counts.) The first
 //! two compare one SQL text against another and are therefore about
 //! *queries*. The third compares a predicate **builder** — the two arms
 //! return different SQL and different parameter vectors for the same
@@ -84,6 +91,16 @@
 //! `search_entities`'s rows in Rust afterwards, so what is a wider
 //! candidate set in the fourth half is a wrong row in this one. See
 //! [`SEARCH_TERM_DIVERGING`].
+//!
+//! **The seventh is not a dialect split either, and it is not about
+//! bytes.** `checkouts::active` emits one SQL text, both arms are given
+//! the same rows, and what differs is the **engines' own sort rule**:
+//! SQLite puts a NULL last on a `DESC` and Postgres puts it first. It is
+//! also the only half here whose subject is not what a command *prints*
+//! but which **directory a command reads** — `resolve` takes `[0]` of
+//! the bucket it filtered into, so the head of that list is the tree
+//! `file where` probes. Step 87, closing the gap step 44 opened; see
+//! [`CHECKOUT_CASES`] and [`NULL_PLACEMENT_MOVES_THE_ANSWER`].
 //!
 //! # The gap this closes
 //!
@@ -913,10 +930,17 @@ const THE_WINNER_STORED_FIRST_R: &[Run] = &[
 /// `last_deployed_at` is a stored NULL, while `last_run` and
 /// `last_status` are NULLs *manufactured* by the outer join and by a
 /// subquery over no rows. This README's rule that `DESC` on a nullable
-/// column needs `NULLS LAST` does not bite — nothing here orders by a
-/// nullable column, `ORDER BY fm.machine_name` is `NOT NULL` on both
-/// engines — but a target that compares two engines over a function
-/// returning three `Option`s should be the place that says so.
+/// column needs `NULLS LAST` does not bite *here* —
+/// `ORDER BY fm.machine_name` is `NOT NULL` on both engines — but a
+/// target that compares two engines over a function returning three
+/// `Option`s should be the place that says so.
+///
+/// **And it was the place, one half later.** This paragraph used to end
+/// "nothing here orders by a nullable column", which was true when it
+/// was written and stopped being true in step 87: the seventh half's
+/// whole subject is `checkouts::active`'s `ORDER BY checkout_at DESC` on
+/// exactly such a column. Corrected rather than deleted, because the
+/// reason given above is what that half was argued into existence by.
 #[rustfmt::skip]
 const NEVER_RECONCILED_M: &[Machine] = &[
     Machine { id: ID_BAND + 61, name: "fr3_deployed", deployed: Some("2026-09-28 11:00:00") },
@@ -4852,4 +4876,850 @@ fn the_search_term_cases_hold_the_shapes_this_half_claims() {
             case.name
         );
     }
+}
+
+// --- `checkouts::active`'s NULL sort key, and the directory it picks ---
+//
+// The seventh half, and the first whose subject is an `ORDER BY` on a
+// **nullable** column rather than a dialect split. `checkouts::active`
+// emits one SQL text for both engines, exactly as `search_entities` does
+// — what differs is that the two engines place a NULL in a `DESC` sort
+// oppositely, so the same query over the same rows returns them in a
+// different order per backend.
+//
+// That makes the sentence beside [`NEVER_RECONCILED_M`] false, and it
+// was true when it was written: "nothing here orders by a nullable
+// column". It is corrected there rather than deleted, because the reason
+// it gave — that a target comparing two engines over a function
+// returning `Option`s should be the place that says so — is this half's
+// own justification.
+//
+// # What makes this half different from the six above
+//
+// Every other comparison in this file is about *what a command prints*.
+// This one is about **which directory a command reads**. `resolve` takes
+// `[0]` of whichever bucket it filtered into, so the row the `ORDER BY`
+// puts first is the tree `file where` probes. A listing in the wrong
+// order is a cosmetic difference; this is a shipped command answering
+// about a different tree.
+//
+// **One command and not two.** `file where` is the only caller of
+// `active_checkouts` in `main.rs`; `status::checkout_info` is the
+// library's second consumer of `resolve` and `vcs status` is not a
+// ported command, so it has no caller and no sweep row — *the verdict
+// that had no caller*, one function over. This comment said "`file
+// where` probes and `vcs status` reports on" until that `grep` was
+// actually run.
+//
+// # The input the live database cannot hold, and the schema that can
+//
+// The live column is `TEXT NOT NULL DEFAULT (datetime('now'))` and 0 of
+// its rows are NULL, so no amount of diffing against real data reaches
+// this. [`CHECKOUT_SCHEMA`] is the live table with that `NOT NULL`
+// removed, which is what the mirrored subset declares — `checkout_at` is
+// a sort key there and needs no constraint — and declaring it the live
+// way on this arm would make the comparison impossible to state rather
+// than merely hard to reach. So the NULL is this half's own input on
+// both arms, by construction.
+//
+// # No session, and that is an argument rather than a convenience
+//
+// `resolve`'s step 1 — a tree this session owns — cannot be decided by
+// an order: `checkouts_one_edit_per_session` is a partial UNIQUE index
+// on `(project_id, session_id)` over active `edit` rows, so at most one
+// row can match a given session and there is no `[0]` to take. Every
+// case below therefore carries `session_id = NULL` and passes
+// [`never_live`] for `is_live`, which **panics** if it is called at all.
+// Steps 2 and 3 are the ones an order decides and the ones compared.
+//
+// # `is_dir` is declared, not stat'ed
+//
+// `resolve` is pure — `os.path.isdir` is a parameter here where it is a
+// call inside upstream's decision — so a path whose leaf ends in
+// [`GONE`] is the absent directory and nothing in this half touches a
+// filesystem. **`the-newest-tree-is-gone` is the one case that carries
+// an absent path**, which is enough: `extant` is applied to every bucket
+// but the last fallback, and where it filters the head off a list the
+// NULL's placement decides a different answer again. The guard below
+// requires at least one such case and two surviving extant rows in each
+// — not a count of the cases, which nothing reads.
+
+/// The generated `checkouts` table: **the mirrored subset's own
+/// declaration**, column for column.
+///
+/// Stated that way round rather than as "the live table with a
+/// `NOT NULL` removed", because the subset drops **two** of them and
+/// this half uses both — `checkout_at`, which is the sort key and the
+/// subject, and `kind`, which live is
+/// `TEXT NOT NULL DEFAULT 'scratch'` and which
+/// [`NO_NULL_SORT_KEY_AT_ALL`] carries as a NULL on purpose. Verified
+/// against `schema/postgres/001_read_subset.sql` and against the live
+/// DDL, 2026-12-24.
+///
+/// Nine columns, because that is what the live table and the subset both
+/// hold; `active` selects four of them and sorts on a fifth.
+const CHECKOUT_SCHEMA: &str = "\
+CREATE TABLE checkouts (
+    id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL,
+    checkout_path TEXT NOT NULL, branch_name TEXT DEFAULT 'main',
+    checkout_at TEXT, last_sync_at TEXT,
+    is_active INTEGER, kind TEXT, session_id INTEGER);";
+
+/// The project every row below belongs to.
+///
+/// Its own id rather than [`ID_BAND`], which the `search_content` half
+/// already uses for a `projects` row: both halves run under
+/// `--test-threads=1` and both tear down, but a shared project id would
+/// make one half's leaked row the other's fixture. The teardown here
+/// names this id exactly and not a band.
+const CHECKOUT_PROJECT: i64 = ID_BAND + 700;
+
+/// The slug the generated project carries. Read by nothing — `active`
+/// takes an id — and present because the live column is `NOT NULL`.
+const CHECKOUT_SLUG: &str = "bp7-null-order";
+
+/// The leaf suffix that means "this directory is not there".
+///
+/// A convention and not a `stat`: see the section comment.
+const GONE: &str = "-gone";
+
+/// One generated `checkouts` row, at the columns the query names.
+///
+/// `at` is `Option` because the whole half is about what happens when it
+/// is `None`, and `active` is `Option` because one case retires a row.
+#[derive(Debug, Clone, Copy)]
+struct Tree {
+    id: i64,
+    /// The last component of `checkout_path`. The full path is
+    /// [`tree_path`]'s, and a leaf ending in [`GONE`] is absent.
+    leaf: &'static str,
+    at: Option<&'static str>,
+    kind: Option<&'static str>,
+    is_active: i32,
+}
+
+/// One resolution comparison: some rows, and the three purposes.
+struct CheckoutCase {
+    name: &'static str,
+    /// **In insert order**, which no assertion depends on and which is
+    /// written newest-first anyway so a reader can see the sort invert
+    /// it.
+    rows: &'static [Tree],
+}
+
+/// The full `checkout_path` for a leaf.
+///
+/// Under `/bp7` rather than a temporary directory, so that a reader who
+/// goes looking finds nothing and the section comment's claim — that
+/// this half stats no path — is visible from the fixture.
+fn tree_path(leaf: &str) -> String {
+    format!("/bp7/{leaf}")
+}
+
+/// `os.path.isdir`, as this half declares it.
+fn extant_leaf(path: &str) -> bool {
+    !path.ends_with(GONE)
+}
+
+/// `is_live`, which must never be called: every row below is unowned.
+fn never_live(session: i64) -> bool {
+    panic!(
+        "`is_live` was called for session {session}, so some case carries an owner. \
+         This half's cases are all unowned on purpose — see its section comment on why \
+         an owned tree cannot be chosen by an order."
+    )
+}
+
+/// **The load-bearing case.** Two unowned edit trees, one with no date.
+///
+/// All three purposes resolve to `[0]` of a list the NULL's placement
+/// reverses, so every one of them reads a different directory per
+/// backend before the `NULLS LAST` this step added. `Build` reaches it
+/// through `(extant(rows) or rows)[0]`, `Edit` through the adoptable
+/// bucket and `Scan` through the canonical-or-newest fallback.
+///
+/// The third row is **retired and the newest of the three**, so the
+/// `WHERE is_active = 1` the query carries is load-bearing here: drop it
+/// and both arms agree on an answer the rule below says is wrong.
+#[rustfmt::skip]
+const TWO_UNOWNED_EDIT_TREES: &[Tree] = &[
+    Tree { id: ID_BAND + 701, leaf: "a-retired", at: Some("2026-12-01 00:00:00"), kind: Some("edit"), is_active: 0 },
+    Tree { id: ID_BAND + 702, leaf: "a-dated",   at: Some("2026-10-01 00:00:00"), kind: Some("edit"), is_active: 1 },
+    Tree { id: ID_BAND + 703, leaf: "a-nulled",  at: None,                       kind: Some("edit"), is_active: 1 },
+];
+
+/// The NULL row in the `canonical` bucket, where a *kind* filter
+/// decides the answer after the order has already changed.
+///
+/// **The sharpest control in this half, and the first draft of its own
+/// comment was wrong about it.** That draft said the order "cannot"
+/// decide here; the guard below reported otherwise, because the two
+/// placements really do return this case's two rows in opposite
+/// sequences — `Build` and `Scan` then take the canonical row from
+/// either end of it and `Edit` takes the one extant edit tree, so the
+/// *directory* is the same and the *list* is not.
+///
+/// That is the distinction this whole half is about, and it is the one
+/// case that exhibits it: a reversed listing that costs nothing against
+/// a reversed listing that hands a command another tree. It is also the
+/// control *the contract can be blind to a refusal* asks for, since a
+/// table built only from inputs that must diverge cannot tell "the
+/// clause works" from "the comparison is broken and everything
+/// differs".
+#[rustfmt::skip]
+const THE_KIND_FILTER_DECIDES: &[Tree] = &[
+    Tree { id: ID_BAND + 711, leaf: "b-canonical", at: None,                       kind: Some("canonical"), is_active: 1 },
+    Tree { id: ID_BAND + 712, leaf: "b-edit",      at: Some("2026-10-01 00:00:00"), kind: Some("edit"),      is_active: 1 },
+];
+
+/// Two rows with no date at all, which tie on the sort key.
+///
+/// Step 44's lesson, stated as a case: *a NULL does not read as a value
+/// that could collide*, and two rows sharing a NULL `checkout_at` are a
+/// tie group exactly as two sharing a timestamp are. So this case needs
+/// **both** keys — `NULLS LAST` to place the group and `id DESC` to
+/// order inside it — and the two dated rows above the group tie as well,
+/// so neither key is the only one doing work.
+#[rustfmt::skip]
+const TWO_NULLS_TIE_AND_ID_BREAKS_IT: &[Tree] = &[
+    Tree { id: ID_BAND + 721, leaf: "c-dated-lo", at: Some("2026-10-02 00:00:00"), kind: Some("edit"), is_active: 1 },
+    Tree { id: ID_BAND + 722, leaf: "c-dated-hi", at: Some("2026-10-02 00:00:00"), kind: Some("edit"), is_active: 1 },
+    Tree { id: ID_BAND + 723, leaf: "c-null-lo",  at: None,                        kind: Some("edit"), is_active: 1 },
+    Tree { id: ID_BAND + 724, leaf: "c-null-hi",  at: None,                        kind: Some("edit"), is_active: 1 },
+];
+
+/// The newest tree is gone, so `extant` filters the head off the list
+/// and the NULL's placement decides which of the survivors is first.
+///
+/// Three rows and not two, because with two the absent one is skipped on
+/// both orders and the answer is the same either way — measured while
+/// writing this case, and the reason it has a middle row at all.
+#[rustfmt::skip]
+const THE_NEWEST_TREE_IS_GONE: &[Tree] = &[
+    Tree { id: ID_BAND + 731, leaf: "d-newest-gone", at: Some("2026-10-02 00:00:00"), kind: Some("edit"), is_active: 1 },
+    Tree { id: ID_BAND + 732, leaf: "d-older",       at: Some("2026-10-01 00:00:00"), kind: Some("edit"), is_active: 1 },
+    Tree { id: ID_BAND + 733, leaf: "d-nulled",      at: None,                        kind: Some("edit"), is_active: 1 },
+];
+
+/// **The sharpest consequence**: the wrong arm hands a command a
+/// `scratch` tree.
+///
+/// `scratch` is the role that may never be resolved to except through
+/// the last-resort `(extant(rows) or rows)[0]`, which is why
+/// `checkouts.rs` does not filter it out of `rows` on the way in. With
+/// no canonical row and no owned session, `Build` and `Scan` reach that
+/// branch — and with the scratch row carrying no date, a NULL-first
+/// engine puts it at the head and returns it. Upstream's own words for
+/// such a tree are "throwaway; NEVER resolved to, only usable when named
+/// explicitly".
+#[rustfmt::skip]
+const A_SCRATCH_TREE_WINS_THE_LAST_RESORT: &[Tree] = &[
+    Tree { id: ID_BAND + 741, leaf: "e-scratch", at: None,                        kind: Some("scratch"), is_active: 1 },
+    Tree { id: ID_BAND + 742, leaf: "e-edit",    at: Some("2026-10-01 00:00:00"), kind: Some("edit"),    is_active: 1 },
+];
+
+/// No NULL anywhere, and a `kind` that *is* NULL.
+///
+/// The second control, and it carries the other nullable column on
+/// purpose: a NULL `kind` matches no bucket in either implementation —
+/// Python compares with `==` — so this row can only be reached by the
+/// last-resort branch, and it is not the newest, so it is reached by
+/// nothing. Two arms that agree here agree about a list with no NULL
+/// sort key in it, which is the premise every diverging case above is
+/// measured against.
+#[rustfmt::skip]
+const NO_NULL_SORT_KEY_AT_ALL: &[Tree] = &[
+    Tree { id: ID_BAND + 751, leaf: "f-canonical", at: Some("2026-10-03 00:00:00"), kind: Some("canonical"), is_active: 1 },
+    Tree { id: ID_BAND + 752, leaf: "f-edit",      at: Some("2026-10-02 00:00:00"), kind: Some("edit"),      is_active: 1 },
+    Tree { id: ID_BAND + 753, leaf: "f-unkinded",  at: Some("2026-10-01 00:00:00"), kind: None,              is_active: 1 },
+];
+
+const CHECKOUT_CASES: &[CheckoutCase] = &[
+    CheckoutCase {
+        name: "two-unowned-edit-trees",
+        rows: TWO_UNOWNED_EDIT_TREES,
+    },
+    CheckoutCase {
+        name: "the-kind-filter-decides",
+        rows: THE_KIND_FILTER_DECIDES,
+    },
+    CheckoutCase {
+        name: "two-nulls-tie-and-id-breaks-it",
+        rows: TWO_NULLS_TIE_AND_ID_BREAKS_IT,
+    },
+    CheckoutCase {
+        name: "the-newest-tree-is-gone",
+        rows: THE_NEWEST_TREE_IS_GONE,
+    },
+    CheckoutCase {
+        name: "a-scratch-tree-wins-the-last-resort",
+        rows: A_SCRATCH_TREE_WINS_THE_LAST_RESORT,
+    },
+    CheckoutCase {
+        name: "no-null-sort-key-at-all",
+        rows: NO_NULL_SORT_KEY_AT_ALL,
+    },
+];
+
+/// The cases whose **answer** — the directory a purpose resolves to —
+/// the NULL's placement moves.
+///
+/// Declared as a set and recomputed from the two placements by
+/// [`the_checkout_cases_hold_the_shapes_this_half_claims`], which is the
+/// `SEARCH_TERM_DIVERGING` rule one subject over: a case that stops
+/// distinguishing the two orders is a case that has silently become a
+/// control, and a seventh starting to distinguish them is a fixture
+/// nobody meant to write. Neither is visible from a green agreement
+/// check, because after `NULLS LAST` **all six cases agree on both
+/// arms** — which is the point of the step and also the reason this
+/// list cannot be derived from the comparison.
+///
+/// Four of six, against [`NULL_PLACEMENT_MOVES_THE_ORDER`]'s five. The
+/// two lists are the half's subject: every case holding a NULL comes
+/// back in a different sequence per backend, and in four of them that
+/// sequence decides which tree a command reads.
+const NULL_PLACEMENT_MOVES_THE_ANSWER: &[&str] = &[
+    "two-unowned-edit-trees",
+    "two-nulls-tie-and-id-breaks-it",
+    "the-newest-tree-is-gone",
+    "a-scratch-tree-wins-the-last-resort",
+];
+
+/// The cases whose **row order** the placement moves, which is a
+/// superset and is every case with a NULL in it.
+///
+/// Kept as a separate list rather than folded into the one above
+/// because the first draft of this half had only one, computed off a
+/// rendering that held the order *and* the resolution — so
+/// `the-kind-filter-decides` read as a diverging case when what diverges
+/// there is the listing and not the answer. The guard recomputes both,
+/// and requires the second to be a strict superset of the first: a case
+/// that moves the answer without moving the order would mean `resolve`
+/// had started reading something other than the sequence.
+const NULL_PLACEMENT_MOVES_THE_ORDER: &[&str] = &[
+    "two-unowned-edit-trees",
+    "the-kind-filter-decides",
+    "two-nulls-tie-and-id-breaks-it",
+    "the-newest-tree-is-gone",
+    "a-scratch-tree-wins-the-last-resort",
+];
+
+/// This port's `ORDER BY checkout_at DESC NULLS LAST, id DESC`, in Rust.
+///
+/// `nulls_last` is a parameter and not a constant so that the *other*
+/// placement — Postgres's bare-`DESC` answer, which is what this step
+/// fixed — stays computable: the guard below recomputes
+/// [`NULL_PLACEMENT_MOVES_THE_ANSWER`] by running both.
+fn active_order(rows: &[Tree], nulls_last: bool) -> Vec<Tree> {
+    let mut out: Vec<Tree> = rows.iter().copied().filter(|t| t.is_active == 1).collect();
+    out.sort_by(|a, b| {
+        let key = match (a.at, b.at) {
+            (None, Some(_)) => {
+                if nulls_last {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Less
+                }
+            }
+            (Some(_), None) => {
+                if nulls_last {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                }
+            }
+            // `DESC` on the key itself, and `Equal` for two NULLs —
+            // which is the tie `id DESC` then breaks.
+            (x, y) => y.cmp(&x),
+        };
+        key.then(b.id.cmp(&a.id))
+    });
+    out
+}
+
+/// A `Tree` list as the rows `active` would have returned.
+fn as_checkouts(rows: &[Tree]) -> Vec<templedb_db::Checkout> {
+    rows.iter()
+        .map(|t| templedb_db::Checkout {
+            id: t.id,
+            path: tree_path(t.leaf),
+            kind: t.kind.map(str::to_string),
+            session_id: None,
+        })
+        .collect()
+}
+
+/// The order, and the directory each purpose resolves to.
+///
+/// Both halves are compared, and the order is the first of them for a
+/// reason: a case whose three purposes happen to agree would otherwise
+/// hide a reversed list, and the list is what the clause decides.
+///
+/// `repo_url` is `None` throughout — the fallback is `file where`'s and
+/// has nothing to do with an order — so a case that resolves to nothing
+/// prints `<none>` rather than a directory from somewhere else.
+fn rendered_resolution(rows: &[templedb_db::Checkout]) -> String {
+    format!("{}{}", rendered_order(rows), rendered_purposes(rows))
+}
+
+/// The sequence `active` returned, as ids.
+fn rendered_order(rows: &[templedb_db::Checkout]) -> String {
+    let ids: Vec<String> = rows.iter().map(|c| c.id.to_string()).collect();
+    format!("order {}\n", ids.join(" "))
+}
+
+/// The directory each purpose resolves to — the half of the rendering
+/// that is an *answer* rather than a listing.
+///
+/// Separate from [`rendered_order`] because the two are different
+/// claims: a reversed list costs nothing when a `kind` filter picks the
+/// row afterwards, and costs a command its tree when nothing does. The
+/// comparison between arms uses both; the guard that asks which cases
+/// the placement matters for asks each on its own.
+fn rendered_purposes(rows: &[templedb_db::Checkout]) -> String {
+    let mut out = String::new();
+    for (label, purpose) in [
+        ("build", templedb_db::Purpose::Build),
+        ("edit", templedb_db::Purpose::Edit),
+        ("scan", templedb_db::Purpose::Scan),
+    ] {
+        let got = templedb_db::checkout_root(
+            rows,
+            None,
+            purpose,
+            None,
+            &|p: &str| extant_leaf(p),
+            &|s: i64| never_live(s),
+        );
+        out.push_str(&format!("{label} {}\n", got.as_deref().unwrap_or("<none>")));
+    }
+    out
+}
+
+/// What the rule says a case resolves to, under one NULL placement.
+fn checkout_expectation(case: &CheckoutCase, nulls_last: bool) -> String {
+    rendered_resolution(&as_checkouts(&active_order(case.rows, nulls_last)))
+}
+
+/// The same, as its two halves, for the guard that separates them.
+fn checkout_halves(case: &CheckoutCase, nulls_last: bool) -> (String, String) {
+    let rows = as_checkouts(&active_order(case.rows, nulls_last));
+    (rendered_order(&rows), rendered_purposes(&rows))
+}
+
+/// One case's rows in a fresh in-memory SQLite.
+///
+/// No `projects` row: `active` filters on `project_id` and joins
+/// nothing, so the SQLite arm needs only the one table. The Postgres arm
+/// needs the project for its foreign key, which is the one asymmetry
+/// between the two fixtures and is a property of the subset's DDL rather
+/// than of the query.
+fn checkout_sqlite_arm(case: &CheckoutCase) -> SqliteStore {
+    let store = SqliteStore::open_in_memory().expect("in-memory sqlite");
+    store
+        .execute_batch(CHECKOUT_SCHEMA)
+        .expect("the generated schema");
+    let mut batch = String::new();
+    for t in case.rows {
+        let at = match t.at {
+            Some(v) => format!("'{v}'"),
+            None => "NULL".to_string(),
+        };
+        let kind = match t.kind {
+            Some(v) => format!("'{v}'"),
+            None => "NULL".to_string(),
+        };
+        batch.push_str(&format!(
+            "INSERT INTO checkouts (id, project_id, checkout_path, branch_name, checkout_at, \
+             last_sync_at, is_active, kind, session_id) VALUES ({}, {CHECKOUT_PROJECT}, '{}', \
+             'main', {at}, NULL, {}, {kind}, NULL);\n",
+            t.id,
+            tree_path(t.leaf),
+            t.is_active
+        ));
+    }
+    store
+        .execute_batch(&batch)
+        .unwrap_or_else(|e| panic!("{}: inserting checkouts: {e:?}", case.name));
+    assert_eq!(
+        store.dialect(),
+        Dialect::Sqlite,
+        "the SQLite side of this comparison is not SQLite"
+    );
+    store
+}
+
+/// One case's rows in the scratch Postgres, the project row first.
+fn checkout_postgres_arm(case: &CheckoutCase, url: &str) -> PgStore {
+    let mut writer = templedb_db::PgWriter::connect(url).expect("connect to the scratch database");
+    {
+        let mut tx = writer.transaction().unwrap();
+        tx.execute(
+            "DELETE FROM checkouts WHERE project_id = $1",
+            &[&CHECKOUT_PROJECT],
+        )
+        .unwrap();
+        tx.execute("DELETE FROM projects WHERE id = $1", &[&CHECKOUT_PROJECT])
+            .unwrap();
+        tx.execute(
+            "INSERT INTO projects (id, slug, name) VALUES ($1, $2, 'bp7')",
+            &[&CHECKOUT_PROJECT, &CHECKOUT_SLUG],
+        )
+        .unwrap();
+        for t in case.rows {
+            let path = tree_path(t.leaf);
+            tx.execute(
+                "INSERT INTO checkouts (id, project_id, checkout_path, branch_name, \
+                 checkout_at, last_sync_at, is_active, kind, session_id) \
+                 VALUES ($1, $2, $3, 'main', $4, NULL, $5, $6, NULL)",
+                &[
+                    &t.id,
+                    &CHECKOUT_PROJECT,
+                    &path,
+                    &t.at,
+                    &t.is_active,
+                    &t.kind,
+                ],
+            )
+            .unwrap_or_else(|e| panic!("{}: inserting id {}: {e:?}", case.name, t.id));
+        }
+        tx.commit().unwrap();
+    }
+    let store = PgStore::connect(url).expect("read the scratch database");
+    assert_eq!(
+        store.dialect(),
+        Dialect::Postgres,
+        "the Postgres side of this comparison is not Postgres; {} points at the wrong engine",
+        templedb_db::WRITE_URL_ENV
+    );
+    store
+}
+
+/// Both arms, over the same rows.
+fn both_checkout_arms(case: &CheckoutCase, url: &str) -> (String, String) {
+    let sqlite = templedb_db::active_checkouts(&checkout_sqlite_arm(case), CHECKOUT_PROJECT)
+        .unwrap_or_else(|e| panic!("{}: the SQLite arm: {e:?}", case.name));
+    let postgres =
+        templedb_db::active_checkouts(&checkout_postgres_arm(case, url), CHECKOUT_PROJECT)
+            .unwrap_or_else(|e| panic!("{}: the Postgres arm: {e:?}", case.name));
+    (rendered_resolution(&sqlite), rendered_resolution(&postgres))
+}
+
+fn checkout_teardown(url: &str) {
+    let mut writer = templedb_db::PgWriter::connect(url).expect("connect for teardown");
+    let mut tx = writer.transaction().unwrap();
+    tx.execute(
+        "DELETE FROM checkouts WHERE project_id = $1",
+        &[&CHECKOUT_PROJECT],
+    )
+    .unwrap();
+    tx.execute("DELETE FROM projects WHERE id = $1", &[&CHECKOUT_PROJECT])
+        .unwrap();
+    tx.commit().unwrap();
+}
+
+/// The two arms resolve the same directory for every generated case.
+///
+/// The claim this step is for, and the one `sweep-pg` cannot make:
+/// `file where` — the one shipped caller, see the section comment — has
+/// eight rows in the sweep's `INVOCATIONS`, and the live `checkouts`
+/// table holds no NULL `checkout_at` for any of them to read: **0 rows**
+/// are NULL or blank, re-measured 2026-12-24, and the total is left
+/// uncounted because it is not what the claim rests on. Unlike the
+/// `entity search` half this one declares **no**
+/// divergence — `NULLS LAST` is a reproduction of SQLite's placement,
+/// which is Python's, so the two arms must agree everywhere.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just backend-test`"]
+fn the_two_checkout_arms_resolve_the_same_tree_for_every_generated_case() {
+    let url = scratch_url();
+    let mut detail = Vec::new();
+    for case in CHECKOUT_CASES {
+        let (sqlite, postgres) = both_checkout_arms(case, &url);
+        if sqlite != postgres {
+            detail.push(format!(
+                "case {}\n--- sqlite ---\n{sqlite}--- postgres ---\n{postgres}",
+                case.name
+            ));
+        }
+    }
+    checkout_teardown(&url);
+    assert!(
+        detail.is_empty(),
+        "{} of {} `checkouts::active` cases resolve a different directory per backend. A \
+         difference here is not a listing in the wrong order: `resolve` takes `[0]` of the \
+         bucket it filtered into, so these are two commands reading two different trees.\n\n{}",
+        detail.len(),
+        CHECKOUT_CASES.len(),
+        detail.join("\n")
+    );
+    println!(
+        "checkouts::active: {} generated cases over `ORDER BY checkout_at DESC NULLS LAST, \
+         id DESC`, three purposes each. The NULL sort key the live table cannot hold moves the \
+         resolved directory in {} of them; both arms agree on all {}",
+        CHECKOUT_CASES.len(),
+        NULL_PLACEMENT_MOVES_THE_ANSWER.len(),
+        CHECKOUT_CASES.len(),
+    );
+}
+
+/// Each arm against the rule, rather than only against each other.
+///
+/// The `each_search_term_arm_...` argument, and it is the load-bearing
+/// test of this half rather than a second opinion: spell `NULLS FIRST`
+/// on both engines and the agreement check above stays green while every
+/// case resolves the tree upstream does not. The rule is computed in
+/// Rust from the fixture, and `nulls_last` is `true` because that is
+/// SQLite's placement and SQLite is what Python runs on.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just backend-test`"]
+fn each_checkout_arm_resolves_the_tree_sqlites_placement_names() {
+    let url = scratch_url();
+    let mut wrong = Vec::new();
+    for case in CHECKOUT_CASES {
+        let (sqlite, postgres) = both_checkout_arms(case, &url);
+        let want = checkout_expectation(case, true);
+        for (arm, got) in [("sqlite", &sqlite), ("postgres", &postgres)] {
+            if **got != want {
+                wrong.push(format!(
+                    "case {} on {arm}\n--- want ---\n{want}--- got ---\n{got}",
+                    case.name
+                ));
+            }
+        }
+    }
+    checkout_teardown(&url);
+    assert!(
+        wrong.is_empty(),
+        "{} arm-cases did not resolve the tree a NULLS-LAST order names.\n\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The premise `NULLS LAST` rests on, measured rather than remembered.
+///
+/// The clause is only a reproduction while the two engines really do
+/// place a NULL at opposite ends of a `DESC` sort, and that fact lives
+/// in two servers rather than in this tree. So the bare `DESC` the
+/// clause replaced is run here as well, on both arms, over the one case
+/// whose rows make the placement visible: SQLite must answer NULL-last
+/// and Postgres NULL-first, and if either ever stops doing so this
+/// half's rule is the thing that needs rewriting.
+///
+/// Read through `store.query` rather than through `active`, because the
+/// point is the clause and `active` no longer has the bare one.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just backend-test`"]
+fn the_bare_desc_the_clause_replaces_still_disagrees_about_the_null() {
+    let url = scratch_url();
+    let case = &CHECKOUT_CASES[0];
+    let bare = "SELECT id FROM checkouts \
+                 WHERE project_id = ?1 AND is_active = 1 \
+                 ORDER BY checkout_at DESC, id DESC";
+    let ids = |store: &dyn Store| -> Vec<i64> {
+        store
+            .query(bare, &[templedb_db::Value::from(CHECKOUT_PROJECT)])
+            .expect("the bare-DESC read")
+            .iter()
+            .map(|r| r.get_i64(0).expect("checkouts.id"))
+            .collect()
+    };
+    let sqlite = ids(&checkout_sqlite_arm(case));
+    let postgres = ids(&checkout_postgres_arm(case, &url));
+    checkout_teardown(&url);
+
+    let nulls_last: Vec<i64> = active_order(case.rows, true).iter().map(|t| t.id).collect();
+    let nulls_first: Vec<i64> = active_order(case.rows, false)
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_ne!(
+        nulls_last, nulls_first,
+        "the premise case must be one the two placements order differently, or this test \
+         asserts nothing"
+    );
+    assert_eq!(
+        sqlite, nulls_last,
+        "SQLite no longer puts a NULL last on a bare `DESC`. `NULLS LAST` in \
+         `checkouts::active` is a *reproduction* of that placement — Python runs on SQLite \
+         only — so if this has changed, what the port should reproduce has changed with it"
+    );
+    assert_eq!(
+        postgres, nulls_first,
+        "Postgres no longer puts a NULL first on a bare `DESC`, so the divergence \
+         `NULLS LAST` closes is no longer reachable and the clause is now decoration"
+    );
+    println!(
+        "the bare `DESC` this clause replaced: sqlite {sqlite:?} (NULL last), \
+         postgres {postgres:?} (NULL first) — the two ends of the same sort"
+    );
+}
+
+/// The properties this half's section comment claims, asserted.
+///
+/// Hermetic: every arm is arithmetic over the case tables and `resolve`,
+/// which is a pure function, so it needs neither server.
+#[test]
+fn the_checkout_cases_hold_the_shapes_this_half_claims() {
+    // The declared set, recomputed by running `resolve` over both NULL
+    // placements. Without this the list is hand-kept — and after the
+    // fix the comparison above is green either way, so nothing else in
+    // this file can tell whether a case still distinguishes them.
+    let moved_answer: Vec<&str> = CHECKOUT_CASES
+        .iter()
+        .filter(|c| checkout_halves(c, true).1 != checkout_halves(c, false).1)
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(
+        moved_answer, NULL_PLACEMENT_MOVES_THE_ANSWER,
+        "`NULL_PLACEMENT_MOVES_THE_ANSWER` must be exactly the cases whose resolved directory \
+         the NULL's placement changes. A case dropping off this list has quietly become a \
+         control; one joining it is a fixture nobody meant to write"
+    );
+    // The listing half, which is a different claim and a wider set: a
+    // sequence can be reversed and still resolve the same tree, and
+    // exactly one case here is in that state.
+    let moved_order: Vec<&str> = CHECKOUT_CASES
+        .iter()
+        .filter(|c| checkout_halves(c, true).0 != checkout_halves(c, false).0)
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(
+        moved_order, NULL_PLACEMENT_MOVES_THE_ORDER,
+        "`NULL_PLACEMENT_MOVES_THE_ORDER` must be exactly the cases the two placements return \
+         in a different sequence"
+    );
+    assert!(
+        moved_answer.iter().all(|n| moved_order.contains(n)),
+        "a case moves its resolved directory without moving its row order, which would mean \
+         `resolve` is reading something other than the sequence `active` returned"
+    );
+    assert!(
+        moved_order.len() > moved_answer.len(),
+        "no case has its order moved and its answer unmoved, so nothing here separates a \
+         reversed listing from a command reading another tree — which is this half's subject"
+    );
+    // And the controls, named by the complement rather than counted: at
+    // least one case must agree under both placements, or a table of
+    // inputs that must diverge could not tell a working clause from a
+    // broken comparison.
+    assert!(
+        moved_order.len() < CHECKOUT_CASES.len(),
+        "every case distinguishes the two placements, so this half has no control"
+    );
+    // One case holds no NULL sort key at all, which is the premise the
+    // diverging cases are measured against.
+    assert!(
+        CHECKOUT_CASES
+            .iter()
+            .any(|c| c.rows.iter().all(|t| t.at.is_some())),
+        "no case is free of a NULL `checkout_at`, so nothing here compares the two arms over \
+         an input the live table could actually hold"
+    );
+    // Every value the `kind` column can take, including the NULL that
+    // matches no bucket. A table that reached only `edit` would stay
+    // green with the canonical branch deleted.
+    for kind in [Some("canonical"), Some("edit"), Some("scratch"), None] {
+        assert!(
+            CHECKOUT_CASES
+                .iter()
+                .any(|c| c.rows.iter().any(|t| t.kind == kind)),
+            "no row carries kind {kind:?}, so one of `resolve`'s buckets is unreached"
+        );
+    }
+    // A retired row, so `WHERE is_active = 1` is doing something, and it
+    // must be the newest of its case or the filter would be invisible to
+    // an order.
+    let retired: Vec<&Tree> = CHECKOUT_CASES
+        .iter()
+        .flat_map(|c| c.rows.iter())
+        .filter(|t| t.is_active != 1)
+        .collect();
+    assert!(
+        !retired.is_empty(),
+        "no row is retired, so `WHERE is_active = 1` could be deleted and nothing here would \
+         notice"
+    );
+    for t in &retired {
+        let case = CHECKOUT_CASES
+            .iter()
+            .find(|c| c.rows.iter().any(|r| r.id == t.id))
+            .expect("every row belongs to a case");
+        let newest = case
+            .rows
+            .iter()
+            .filter_map(|r| r.at)
+            .max()
+            .expect("the case holds a dated row");
+        assert_eq!(
+            t.at,
+            Some(newest),
+            "the retired row {} is not the newest in `{}`, so dropping the `is_active` filter \
+             would not change the head of the list and the filter is unguarded",
+            t.id,
+            case.name
+        );
+    }
+    // An absent directory, so `extant` is reached, and it must not be
+    // the only extant row of its case — a list with nothing left to
+    // choose from takes the `or rows` fallback and the order stops
+    // deciding.
+    let gone: Vec<&CheckoutCase> = CHECKOUT_CASES
+        .iter()
+        .filter(|c| c.rows.iter().any(|t| !extant_leaf(&tree_path(t.leaf))))
+        .collect();
+    assert!(
+        !gone.is_empty(),
+        "no case names an absent directory, so `resolve`'s `extant` filter is unreached"
+    );
+    for case in &gone {
+        assert!(
+            case.rows
+                .iter()
+                .filter(|t| t.is_active == 1 && extant_leaf(&tree_path(t.leaf)))
+                .count()
+                >= 2,
+            "`{}` has fewer than two extant active rows, so `extant` filtering the head off \
+             leaves no choice for the order to make",
+            case.name
+        );
+    }
+    // Paths are distinct across the whole table: the live schema and the
+    // subset both declare `UNIQUE(project_id, checkout_path)` and every
+    // case here uses the same project, so a repeated leaf would make the
+    // Postgres arm fail to insert rather than answer.
+    let mut paths: Vec<String> = CHECKOUT_CASES
+        .iter()
+        .flat_map(|c| c.rows.iter().map(|t| tree_path(t.leaf)))
+        .collect();
+    paths.sort();
+    let before = paths.len();
+    paths.dedup();
+    assert_eq!(
+        before,
+        paths.len(),
+        "two rows share a `checkout_path`, which `UNIQUE(project_id, checkout_path)` forbids \
+         for one project"
+    );
+    // Ids are distinct and in this half's own band, so no other half's
+    // teardown reaches them and none of theirs reaches these.
+    let mut ids: Vec<i64> = CHECKOUT_CASES
+        .iter()
+        .flat_map(|c| c.rows.iter().map(|t| t.id))
+        .collect();
+    ids.sort();
+    let n = ids.len();
+    ids.dedup();
+    assert_eq!(n, ids.len(), "two rows share an id");
+    assert!(
+        ids.iter().all(|id| *id > CHECKOUT_PROJECT),
+        "a row's id is at or below `CHECKOUT_PROJECT`, which this half also inserts into \
+         `projects`"
+    );
+    // Upstream's step 1 is unreachable here, and it is unreachable by
+    // construction rather than by an assertion: `Tree` carries no
+    // session column at all, so every generated row is unowned and
+    // `never_live`'s panic is the thing that would fire if that ever
+    // stopped being true.
 }

@@ -411,12 +411,15 @@ pub struct RetiredEditCheckout {
 /// Postgres and the divergence reachable there and nowhere else. The
 /// generated oracle inserts the row the live database does not have.
 ///
-/// **`checkouts.rs`'s `active()` has the same `ORDER BY checkout_at
-/// DESC` on the same nullable column and does *not* say `NULLS LAST`**,
-/// so it is still exposed — and there the row chosen decides which
-/// directory a command reads rather than the order of a listing. Found
-/// by this step and left for its own, with the measurement, in
-/// *Known gaps*; fixing a shipped command's ordering is not this step.
+/// **`checkouts.rs`'s `active()` had the same `ORDER BY checkout_at
+/// DESC` on the same nullable column and did *not* say `NULLS LAST`** —
+/// and there the row chosen decides which directory a command reads
+/// rather than the order of a listing. Found by this step, left for its
+/// own with the measurement in *Known gaps*, and closed by **step 87**,
+/// which re-ran the placement over `checkouts` itself and ran
+/// `CheckoutRepository.resolve` to find what directory the reference
+/// names. The standing check is `backend_parity.rs`'s seventh case
+/// table; this one is unchanged.
 ///
 /// # No error is swallowed, because upstream swallows none
 ///

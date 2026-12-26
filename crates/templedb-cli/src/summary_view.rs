@@ -328,9 +328,15 @@ fn doctor(out: &mut Vec<String>, facts: &SummaryFacts, clock: &Clock, p: Paint) 
         )
     };
     // `live.len()`, not `checks.len()`: a check that exists and has
-    // never been recorded is tracked and unmeasured, and saying "55
-    // tracked" while showing 48 results would be the same omission in
-    // the other direction. Python's comment says exactly this.
+    // never been recorded is tracked and unmeasured, and printing the
+    // *recorded* count as "N tracked" would be the same omission in the
+    // other direction. Python's comment says exactly this.
+    //
+    // The two numerals this comment used to illustrate that with were
+    // the roster size and a plausible result count, and the first had
+    // gone stale by 2026-12-23. Removed rather than corrected, for the
+    // reason `doctor::CHECK_NAMES`'s *No count, deliberately* gives:
+    // the roster's size belongs in the one place a gate reads it.
     out.push(format!(
         "  {}{}{}",
         p.c(
@@ -1082,8 +1088,8 @@ mod tests {
         //
         // The count is `live_check_names().len()` and not the literal
         // it replaced, and the fixture is what makes that a real
-        // assertion rather than a tautology: five rows against a
-        // fifty-five-name roster, so a renderer that counted the rows
+        // assertion rather than a tautology: five rows against the whole
+        // roster, so a renderer that counted the rows
         // would say 5 here. It said 5 until step 73, which is the
         // divergence the sweep caught. Computed rather than spelled for
         // *An anchor with no claim*'s reason — the roster's length is
@@ -1125,7 +1131,7 @@ mod tests {
         // the five — which is the whole point of sorting problems
         // first rather than slicing by recency. Named in the spotlight
         // rather than in the whole pane since step 73: the fixture
-        // records five of fifty-five, so the other fifty appear on the
+        // records five of the roster, so every other name appears on the
         // *never run* line and `foreign_keys_hold` is not among them
         // only because it is one of the five.
         assert!(

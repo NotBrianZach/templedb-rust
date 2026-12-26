@@ -183,8 +183,9 @@ pub use content::{
 pub use dialect::Dialect;
 pub use difflib::{context_diff, splitlines, unified_diff, Match, Opcode, SequenceMatcher, Tag};
 pub use doctor::{
-    check_history, live_check_names, render as render_check_run, CheckRun, HistoryFilter,
-    CHECK_NAMES, NO_HISTORY,
+    check_history, fs_root_count, live_check_names, render as render_check_run, substrate_count,
+    CheckRun, FsRoot, HistoryFilter, Substrate, CHECK_NAMES, CHECK_SUBSTRATES, FILESYSTEM_ROOTS,
+    NO_HISTORY,
 };
 // Ahead of the CLI, like `tree`'s, `content`'s and `scan`'s exports.
 // `classify_edit_tree` is the *prune*'s question rather than a

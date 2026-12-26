@@ -12,7 +12,7 @@
 //! cannot enter. The split is kept here because it says which are the
 //! sweep's fault, and all three are what this target is for:
 //!
-//! * `len(live)` -> `len(checks)` prints the same `55` on live data,
+//! * `len(live)` -> `len(checks)` prints the same number on live data,
 //!   because `len(recorded ∩ live) == len(live)` exactly when
 //!   `never_run` is empty — and on 2026-12-15 every one of the 55
 //!   roster checks had been recorded, so it was. A blind spot, and the
@@ -309,11 +309,18 @@ fn cases() -> Vec<Case> {
         // --- all three lines at once ---------------------------------
         //
         // The shape the live database is one row away from and will
-        // never be again: live checks, ghosts, and 52 names that have
-        // never run. Every line the pane can print appears here except
-        // the "... and N more" tail.
+        // never be again: live checks, ghosts, and the rest of the
+        // roster never run. Every line the pane can print appears here
+        // except the "... and N more" tail.
+        //
+        // The name said `fifty-two` until 2026-12-23 and the fixture
+        // built fifty-three that day, because the never-run count is
+        // `CHECK_NAMES.len() - 3` and upstream added a check. Renamed to
+        // carry no numeral rather than to carry a current one: the rows
+        // were always derived and only the name was a claim, and nothing
+        // in this tree reads a case name for its arithmetic. See step 83.
         Case {
-            name: "three-live-two-retired-fifty-two-never-run",
+            name: "three-live-two-retired-rest-never-run",
             rows: || {
                 format!(
                     "{}{}{}",
@@ -332,7 +339,8 @@ fn cases() -> Vec<Case> {
         // `checks` is empty, so Python takes the `if not checks`
         // branch and prints neither the retired line nor the never-run
         // one, both of which live inside the `else`. A renderer testing
-        // the rows prints a header claiming 55 tracked and 0 violated.
+        // the rows prints a header claiming the whole roster tracked
+        // and 0 violated.
         Case {
             name: "only-retired-rows",
             rows: || {
@@ -357,16 +365,17 @@ fn cases() -> Vec<Case> {
         //
         // The headline number and step 73's first sabotage, which the
         // sweep reads as identical because `never_run` is empty on live
-        // data. Here it is 52, so a renderer counting the filtered rows
-        // prints 3 where the reference prints 55.
+        // data. Here `never_run` is `CHECK_NAMES.len() - 3`, so a
+        // renderer counting the filtered rows prints 3 where the
+        // reference prints the whole roster's length.
         //
-        // Paired with `all-fifty-five-recorded` below: that one is the
+        // Paired with `all-roster-recorded` below: that one is the
         // live configuration, where the two counts coincide. One case
         // each, because a target holding only the second would agree
         // with the wrong renderer and a target holding only the first
         // would not pin the shape the sweep actually sees.
         Case {
-            name: "all-fifty-five-recorded",
+            name: "all-roster-recorded",
             rows: || roster_rows(CHECK_NAMES.len(), "ok", 0),
             about: "every roster check recorded: no never-run line, no retired line",
         },
@@ -769,7 +778,7 @@ fn the_reference_prints_the_three_lines_the_sweep_cannot_see() {
     let cases = cases();
 
     let all_three = &cases[0];
-    assert_eq!(all_three.name, "three-live-two-retired-fifty-two-never-run");
+    assert_eq!(all_three.name, "three-live-two-retired-rest-never-run");
     let (db, _) = build("premise", all_three);
     let (code, out, err) = run("templedb", &db);
     assert_eq!(code, Some(0), "the reference implementation failed: {err}");
@@ -786,7 +795,7 @@ fn the_reference_prints_the_three_lines_the_sweep_cannot_see() {
     assert!(
         body.contains("never run:"),
         "the reference printed no never-run line over a fixture holding three of \
-         fifty-five roster checks, so the second sweep-invisible branch is \
+         the roster's checks, so the second sweep-invisible branch is \
          unmeasured. pane was:\n{body}"
     );
     assert!(

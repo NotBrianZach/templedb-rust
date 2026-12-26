@@ -586,7 +586,17 @@ CREATE TABLE checkouts (
     -- The sort key, and the one with no tie-break on Python's side.
     -- Second granularity, and resolution takes `[0]` — so a tie decides
     -- which directory a command reads. This port adds `id DESC`; zero
-    -- of the 96 active rows are tied today. See `checkouts.rs`.
+    -- of the active rows are tied today. See `checkouts.rs`.
+    --
+    -- **Nullable here is what makes this column's sort divergent**, and
+    -- the declaration stays as it is: live it is
+    -- `TEXT NOT NULL DEFAULT (datetime('now'))` and a sort key needs no
+    -- constraint, so the subset never carried one. Postgres places a
+    -- NULL at the opposite end of a `DESC` sort from SQLite, which is
+    -- why `active` spells `NULLS LAST` since step 87 — a reproduction of
+    -- SQLite's placement, measured on both engines over this table.
+    -- Adding `NOT NULL` here would hide the divergence rather than fix
+    -- it, and would make the mirror stricter than the thing it mirrors.
     checkout_at   text COLLATE "C",
     -- Nothing in this port selects it. `update_sync_time` writes it, as
     -- the first statement of step 53's block, and that is the whole

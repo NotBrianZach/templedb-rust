@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use templedb_db::{Direction, ProjectLookup, SnapshotBody};
 
+mod drift_view;
 mod summary_view;
 mod table;
 mod where_view;
@@ -70,25 +71,35 @@ enum Command {
     /// Invariant-check results. **`history` only — see below.**
     ///
     /// Python's `doctor` has two subcommands and this carries one.
-    /// `doctor entities` is not ported **yet**: it is 44 checks, and
-    /// re-derived from their bodies on 2026-11-05 they are 17 reachable
-    /// from the mirrored subset, 10 needing tables outside it, 8 asking
-    /// SQLite about itself (`sqlite_master`, `pragma_function_list`,
-    /// the `-wal` sidecar), 8 reading a filesystem and 1 reading the
-    /// Python CLI's own argparse tree. Its exit status is computed over
-    /// the whole set, so a partial run cannot reproduce even that.
+    /// `doctor entities` is not ported **yet**: its checks are
+    /// classified by what each one reads in
+    /// [`templedb_db::CHECK_SUBSTRATES`], one row per name, and its exit
+    /// status is computed over the whole set, so a partial run cannot
+    /// reproduce even that.
+    ///
+    /// **This comment restated the whole A–E table until 2026-12-23 and
+    /// every number in it was stale**, which is the thing step 84 was
+    /// about: it was a fourth copy of a five-row table, present tense,
+    /// in the one file here that is neither the table's home nor its
+    /// guard. Step 83 counted the roster size as stale on 22 lines
+    /// across 7 files and this file was not among them, because it
+    /// states the *classification* and not the roster's length. So the
+    /// figures are gone rather than corrected — read them off
+    /// `substrate_count`, or out of the README table that
+    /// `gate_counts.rs` checks against it.
     ///
     /// "Yet" since 2026-10-31, with one exception found on 2026-11-05:
     /// `cli_help_is_populated` has the *Python implementation* as its
     /// subject, so there is no Rust statement of it and the whole-set
-    /// exit status is unreachable at 43 of 44 as well as at 17. That is
-    /// a reason to decide what `doctor entities` means here, not a
+    /// exit status is unreachable however many of the rest are ported.
+    /// `help_groups_cover_all_commands` has since joined it. That is a
+    /// reason to decide what `doctor entities` means here, not a
     /// refusal to port it.
     ///
-    /// Only **4** of the 8 filesystem checks read a checkout tree, so
-    /// the tree-pinning harness (step 26) unblocks four and not
-    /// fifteen; the 8 engine checks are blocked on the verification
-    /// backend instead, which is a different and harder thing. See
+    /// The filesystem checks are not one obstacle: only three of them
+    /// read a checkout tree, so step 26's tree-pinning harness unblocks
+    /// three, while the engine checks are blocked on the verification
+    /// backend instead — a different and harder thing. See
     /// `templedb-db/src/doctor.rs` for the table and the README's
     /// *Deferred, not refused*.
     ///
@@ -334,6 +345,44 @@ enum Command {
     /// Reads every row of the subset, `content_blobs` included. It is
     /// not cheap and is not meant to be run in a loop.
     State,
+    /// Which way this tree and the database disagree, per file.
+    ///
+    /// The *caller* for `classify_edit_tree`, which has been in this
+    /// port since step 43 and pinned against CPython over every
+    /// registered tree by `tree_parity.rs` in that same step. The
+    /// verdict it computes is
+    /// exactly the question *A finished step can exist only in an edit
+    /// workspace* asks under **Known gaps** — "is every DB-tracked file
+    /// in this tree identical to the database's copy, and if not, which
+    /// way does the drift point" — and that register says it "is not
+    /// written". The check was written; the caller was not.
+    ///
+    /// `admin checkout-gc` is the only other caller, and it cannot
+    /// reach the trees the register is about: its rows come from
+    /// `find_retired_edit_checkouts`, which is `kind = 'edit'` **and**
+    /// the owning session ended. Every instance in that register had a
+    /// live session or a re-stamped row. This command takes a project
+    /// and a directory and filters on neither.
+    ///
+    /// Reads the database and hashes every tracked file on disk. It
+    /// writes nothing, and it exits 0 whatever it finds — see
+    /// `drift_view.rs` for why a verdict is not a failure here.
+    ///
+    /// **A name only this port has.** `templedb drift` does not exist;
+    /// upstream reaches the same verdict from three call sites and
+    /// prints the per-file lists at none of them.
+    Drift {
+        /// The project, fuzzily, like every read in this port.
+        project: String,
+        /// The tree to classify. Defaults to the working directory,
+        /// which is the question a reader standing in a workspace has.
+        ///
+        /// Not resolved against `checkouts` and not required to be a
+        /// registered path. A tree whose row was pruned is one of the
+        /// states worth asking about, so demanding a row would exclude
+        /// it.
+        dir: Option<String>,
+    },
     /// Health at a glance — ingest, doctor, reconcile, handoff.
     ///
     /// The first command in this port that is not a pure function of
@@ -3427,6 +3476,26 @@ fn run() -> Result<i32> {
             // changed line rather than a reflowed block.
             for t in &state.tables {
                 println!("{:<22} {:>9} {:032x}", t.table, t.rows, t.digest);
+            }
+        }
+        Command::Drift { project, dir } => {
+            // The project row, not just its id: the report names the
+            // slug it resolved, because a fuzzy match that picked the
+            // wrong project would otherwise print a confident verdict
+            // about the wrong database rows.
+            let row = resolve_project_row(store.as_ref(), &project)?;
+            // No default inside `classify_edit_tree` — it takes the
+            // path upstream's callers pass and `resolve_lenient`s it,
+            // so the working directory is resolved here, where the
+            // machine is already this binary's business.
+            let root = match dir {
+                Some(d) => std::path::PathBuf::from(d),
+                None => std::env::current_dir()
+                    .context("resolving the working directory for `drift`")?,
+            };
+            let report = templedb_db::classify_edit_tree(store.as_ref(), row.id, &root)?;
+            for line in drift_view::render(&row.slug, &report) {
+                println!("{line}");
             }
         }
         Command::Summary { no_color } => {

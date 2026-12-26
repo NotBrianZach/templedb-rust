@@ -589,17 +589,23 @@ fn fleet(out: &mut Vec<String>, facts: &SummaryFacts, clock: &Clock, p: Paint) {
         };
         let age = clock.age_hint(Some(last_run), FLEET_THRESHOLD_HOURS);
         let status = m.last_status.as_deref();
-        let (marker, colour) = match status {
-            Some("ok") => ("✓", Colour::Green),
-            Some("drift") => ("✗", Colour::Red),
-            _ => ("?", Colour::Yellow),
+        // `no_baseline` is the one status whose label is not its stored
+        // name: the machine answered and TempleDB has no deployment of
+        // it to compare against, which is nobody's fault and is painted
+        // that way. Upstream added it 2026-12-26 UTC (its migration
+        // 170); before that such a run was recorded as `error`.
+        let (marker, colour, label) = match status {
+            Some("ok") => ("✓", Colour::Green, "ok"),
+            Some("drift") => ("✗", Colour::Red, "drift"),
+            Some("no_baseline") => ("·", Colour::Muted, "reachable, no baseline"),
+            _ => ("?", Colour::Yellow, or_else(status, "?")),
         };
         out.push(format!(
             "  {} {:<20} last {:<14} {}",
             p.c(marker, colour),
             m.machine_name,
             age.text,
-            p.c(or_else(status, "?"), colour),
+            p.c(label, colour),
         ));
     }
     if !undeployed.is_empty() {
@@ -1439,6 +1445,22 @@ mod tests {
         assert_eq!(
             find(&out, "never deployed"),
             "  (1 never deployed via templedb, skipped: neverdeployed)"
+        );
+        // A machine with no baseline is muted, and its label is prose
+        // where every other status prints as stored — `error` included.
+        let mut facts = populated();
+        facts.machines[0].last_status = Some("no_baseline".into());
+        facts.machines[1].last_status = Some("error".into());
+        let painted = lines(&facts, true);
+        assert_eq!(
+            find(&painted, "\x1b[0m box1 "),
+            "  \x1b[90m·\x1b[0m box1                 last 2h ago         \
+             \x1b[90mreachable, no baseline\x1b[0m"
+        );
+        assert_eq!(
+            find(&painted, "\x1b[0m drifted "),
+            "  \x1b[33m?\x1b[0m drifted              last 170h ago       \
+             \x1b[33merror\x1b[0m"
         );
         // The undeployed machine is never given a row of its own.
         assert_eq!(

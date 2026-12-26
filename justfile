@@ -392,9 +392,11 @@ status-oracle:
     cargo test -p templedb-db --test status_parity -- --ignored --nocapture
 
 # Which directory a command reads, against CPython's own
-# `CheckoutRepository.resolve`, over seventeen generated SQLite databases
-# with real directories on disk. Step 88's harness, and the target step
-# 87 nominated in so many words.
+# `CheckoutRepository.resolve`, over generated SQLite databases with real
+# directories on disk. Step 88's harness, and the target step 87
+# nominated in so many words. Step 89 adds `SyncManager.get_checkout_path`
+# over every short path spelling, which needs an interpreter and no
+# database.
 #
 # In `oracle`'s family for `status-oracle`'s reason: the reference is
 # CPython importing the `templedb` package through the launcher's own

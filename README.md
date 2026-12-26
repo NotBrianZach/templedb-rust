@@ -120,9 +120,9 @@ is in *Known gaps*. The scoring function itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-833 tests run by `cargo test`, and since 2026-11-17 every number in
+835 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 731 in `templedb-db`'s library, 63 in `templedb-cli`'s, for the
+hand: 732 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
 formatting the SQL layer cannot see, 6 in `tests/sweep_coverage.rs`,
 which checks the parity sweep still covers every command this binary
 has — see *Checking the checker* — 11 in `tests/gate_counts.rs`,
@@ -222,7 +222,7 @@ either way, and this guard is what said so.
 And 2 in `tests/checkout_parity.rs`, step 88's, which are the first
 pair here written *for* the rule the breakdown list in `gate_counts.rs`
 has been stating for six steps rather than reconciled with it
-afterwards. One asks whether that target's seventeen
+afterwards. One asks whether that target's
 checkout-resolution cases still reach every input the decision reads —
 each of the properties derived from the declared fields and
 never from a per-case flag, because a flag is a second copy of the
@@ -246,7 +246,7 @@ the filesystem and not merely in the declaration; without it three
 cases would quietly stop testing their subject while every comparison
 went on agreeing.
 Those seventeen — the hermetic tests in the seven targets just listed — are
-in the default run and the forty beside them in those same files are
+in the default run and the forty-one beside them in those same files are
 not, which is
 deliberate: a case table whose rows have started colliding, or a guard
 that has stopped reaching one of its two callers, should fail in the
@@ -336,7 +336,7 @@ first whose fence is the fixture's own timestamps rather than a digest
 or a retry. `just doctor-oracle` runs it; see step 74, and in
 particular the two of step 73's seven sabotages that the sweep reported
 as identical.
-68 more are `#[ignore]`d because they need
+69 more are `#[ignore]`d because they need
 `python3`: 3 drive CPython's `difflib` as a reference oracle for *both*
 renderers, 3 drive CPython's `sqlite3` to pin the clock's
 arithmetic against `julianday` — one of them CPython's
@@ -525,19 +525,19 @@ from the day it was written and was wrong on both days, which is what
 recounting off the recipe list rather than incrementing found. See
 *The check that could not fail*.
 
-And 3 drive CPython's `CheckoutRepository` — the resolution half of
+And 4 drive CPython's `CheckoutRepository` — the resolution half of
 `repositories.checkout_repository`, whose *other* half, the three-line
-`classify_path`, has been pinned since step 40 — over seventeen
+`classify_path`, has been pinned since step 40 — over
 generated databases, each with real directories on disk, to answer the
 question **which tree a command reads**. Step 88, and the target step
 87 nominated in so many words after measuring the same thing by hand
-and throwing the measurement away. Two of the three are comparisons:
+and throwing the measurement away. Two of them compare databases:
 one diffs the row each of the three purposes resolves to *and the
 sequence it was taken from*, because `resolve` takes `[0]` of a bucket
 and a listing and an answer are not the same claim; the other diffs the
 **directory**, which is `SyncManager.get_checkout_path` against
-`checkout_root` and the only one of the three that reaches the
-`repo_url` fallback 14 of the 26 live projects depend on. The third is
+`checkout_root` and the only one of those that reaches the
+`repo_url` fallback 14 of the 26 live projects depend on. A third is
 the cheapest arm in the family after `roster-oracle` — one interpreter
 start, no database — and it is the one that earns the target its place
 in `check`'s order: it slices upstream's own `SELECT` out of
@@ -546,8 +546,12 @@ clause plus exactly the two documented additions. Measured, and it is
 the result the step turns on: reverting `NULLS LAST` and deleting the
 `id DESC` tie-break are **invisible to both comparison arms** — SQLite
 does not care about either — and that third arm is the only thing in
-this tree that catches them from the Python side. `just
-checkout-oracle` runs all three.
+this tree that catches them from the Python side. The fourth is step
+89's: upstream's own `get_checkout_path`, called on every string of up
+to seven characters from `/`, `.` and `a`, because both its branches
+return `Path(...)` and the spelling that gives back decides whether
+`file where` reports one tree once or twice. `just checkout-oracle`
+runs all of them.
 
 The last five of the seven
 targets need more than the standard library — they import the
@@ -3553,74 +3557,18 @@ Differences that are not deliberate and are not yet closed.
   changed, so the claim is worth keeping as a record of the change.
   Found by step 88, whose oracle compares all **three** against CPython
   and would have had nothing to say about a port with two.
-- **`checkout_root` returns the stored string where
-  `get_checkout_path` returns `str(Path(...))`, so the two differ on
-  any path `pathlib` would normalise.** Found 2026-12-25 by step 88,
-  and it is in two branches rather than one: upstream is
-  `Path(checkout['checkout_path'])` for a resolved row and
-  `Path(self.repo_url)` for the fallback, and this port copies the
-  column out verbatim in both. Measured against the installed CPython
-  (3.13.15) over a generated database:
-
-  ```text
-  stored                      CPython get_checkout_path   this port
-  /tmp/x/                     /tmp/x                      /tmp/x/
-  /tmp//x                     /tmp/x                      /tmp//x
-  /tmp/./x                    /tmp/x                      /tmp/./x
-  /tmp/a/../b                 /tmp/a/../b                 /tmp/a/../b
-  //tmp/x                     //tmp/x                     //tmp/x
-  ///tmp/x                    /tmp/x                      ///tmp/x
-  ```
-
-  Exactly two leading slashes are preserved and three or more collapse,
-  which is POSIX and is `pathlib`'s, not `os.path`'s. `..` is kept by
-  both. `resolve` itself is **not** affected: it returns the row, and
-  upstream reads `row['checkout_path']` raw — measured, the same run
-  returned `'/tmp/cp-proto/norm/'` from `resolve` and
-  `'/tmp/cp-proto/norm'` from `get_checkout_path`, which is why step
-  88's two comparison arms disagree about where this lives.
-
-  **Live exposure is 0 in both branches**, re-measured 2026-12-25: of
-  the 119 `checkouts` rows, 0 have a trailing slash, a `//`, a `.` or a
-  `..` component, an empty path or a relative one; of the 15 projects
-  whose `repo_url` is not a URL, 0 have any of those either. So the
-  sweep agrees whether the normalisation is there or not, on all three
-  sweeps at once, and only a generated row finds it — the shape *the
-  cross-backend sweep catches what the Python diff cannot* describes,
-  with the Python diff blind as well.
-
-  **It reaches a shipped command.** `where_view::templedb_mirrors` does
-  `Path::new(root).join(path)` and Rust preserves a `//` where
-  `pathlib` collapses it, so `file where` would print a mirror line
-  upstream spells differently. The dedup is *not* affected and that is
-  worth stating rather than leaving to be inferred: both purposes fall
-  back to the same `repo_url` or neither does, so the two labels cannot
-  be split by this.
-
-  Not closed here, and the reason is step 87's own rule for step 44's
-  one-token edit: this is a behaviour change to a command with eight
-  sweep rows and it wants its own measurement, and the faithful fix is a
-  `pathlib` reimplementation rather than a `trim_end_matches('/')` —
-  five rules, one of which (`//`) is a special case. Nominated as the
-  next step.
-- **An empty `repo_url` is a fallback here and no fallback upstream.**
-  The second half of the same find, 2026-12-25, and a different kind:
-  upstream's guard is `if self.repo_url:`, which is **falsy** for `''`,
-  so an empty string skips the fallback and raises `ValueError` the
-  same as a NULL. This port's guard is `Some(u) if !u.contains("://")`,
-  and `''` contains no `://`, so it returns `Some("")` — a root that
-  joins to a relative path. Measured in the same CPython run: a project
-  with `repo_url = ''` and no checkout row raised `ValueError`, where
-  the port answers `Some("")`. Live exposure is **0** — 0 of the 26
-  projects carry an empty `repo_url` — which is why it is here and not
-  in the sweep. One line to close, in the same place as the entry
-  above, which is why the two are nominated together.
 
   This entry said **"`file where` reproduces a probe that can never
   fire"** until 2026-11-15, and that reproduction was of a bug upstream
   had already repaired. See *The resolver the hardcoded paths were
   standing in for* — it is the gap list's own instance of a
   blocked-reason outliving the blockage.
+- **Closed 2026-12-25 by step 89: `checkout_root` answered with the
+  stored string, and took an empty `repo_url` for a path.** Kept as one
+  entry because what step 88 wrote here about the consequences was
+  wrong in both directions. It said the respelling reached `file
+  where`'s output and not its dedup; the command prints no path, and the
+  dedup is the thing it reached. See step 89 in *Porting order*.
 - **`search files` treats the pattern as a literal and Python treats it
   as a LIKE pattern.** Deliberate, and the largest instance of this bug
   class the port has found. Python interpolates `f"%{pattern}%"` raw, so
@@ -5170,7 +5118,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (833), the three self-checks included | yes | yes |
+| unit tests (835), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -5648,15 +5596,17 @@ crates/templedb-db/tests/
                        is in this crate and the `#[path]` trick reaches
                        (needs python3 AND the templedb package)
   checkout_parity.rs   repositories.checkout_repository's resolve as an
-                       oracle over seventeen generated databases, each
+                       oracle over generated databases, each
                        with real directories on disk, for the three
-                       purposes `file where` asks about. Three arms: the
+                       purposes `file where` asks about. Four arms: the
                        resolved row plus the sequence it came out of,
                        the resolved DIRECTORY through
                        SyncManager.get_checkout_path — the only one that
                        reaches the repo_url fallback — and upstream's
                        own SELECT, sliced out of resolve's source and
-                       compared against `active`'s clause. That third
+                       compared against `active`'s clause, plus every
+                       short path spelling through get_checkout_path
+                       with no database at all. That third
                        arm is the only check in this tree that can see a
                        reverted `NULLS LAST` or a deleted `id DESC`
                        from the Python side: SQLite answers the same
@@ -25008,12 +24958,14 @@ step's blocked-reason outliving the blockage — four times now. So:
     `repo_url` is not a URL, 0 carry any of those, and 0 of the 26
     projects carry an empty one. So the Python sweep, `sweep-pg` and the
     cross-backend sweep all agree whether the normalisation is there or
-    not. It reaches a shipped command —
+    not. **The rest of this paragraph is wrong, and step 89 measured
+    it**: `file where` prints no path, and two *rows* can spell one
+    directory two ways, which is what the dedup is keyed on. As written:
+    it reaches a shipped command —
     `where_view::templedb_mirrors` joins the root to the path and Rust
     keeps a `//` where `pathlib` collapses it — and it does **not** reach
-    the dedup, which is worth saying rather than leaving to be inferred:
-    both purposes take the `repo_url` fallback or neither does, so the
-    two labels cannot be split by this.
+    the dedup: both purposes take the `repo_url` fallback or neither
+    does, so the two labels cannot be split by this.
 
     ### A *Known gaps* claim that was wrong for the length of a layer
 
@@ -25065,6 +25017,151 @@ step's blocked-reason outliving the blockage — four times now. So:
     **`PURPOSE_WRITE` is still absent**, so the refusal it exists for is
     still unported and this target cannot ask about it. That is the
     entry corrected above, now with one item in it instead of two.
+
+89. **Written 2026-12-25** — **which directory, spelled how**, the item
+    step 88 nominates in so many words. `checkout_root` now answers with
+    `str(Path(...))` in both its branches and refuses an empty
+    `repo_url`, as upstream does. `tree.rs` gains `pathlib_str` beside
+    `pathlib_basename`, `checkout_parity.rs` gains four cases and a
+    fourth arm. One upstream change to `summary` had to be followed
+    first, below.
+
+    ### The nomination was right and its reason was wrong
+
+    Step 88 recorded two consequences and had both backwards. It said a
+    normalisable path would make `file where` "print a mirror line
+    upstream spells differently", and that the dedup was not affected.
+    Neither was run. Both shipped binaries over seven generated
+    databases, before the change:
+
+    ```text
+    database                                      cpython        port
+    two rows, two trees (control)                 agree
+    canonical /x/tree, edit /x/tree/              1 mirror       2 mirrors
+    canonical /x//tree, edit /x/./tree            1 mirror       2 mirrors
+    one row with a trailing slash                 agree
+    repo_url with a trailing slash                agree
+    repo_url = '', no rows                        match, exit 0  drift, exit 1
+    repo_url NULL, no rows                        agree
+    ```
+
+    **`file where` never prints a path.** The line is a label and a
+    hash, so a respelled root alone is invisible: rows 4 and 5 agree.
+
+    **The dedup is the thing it reaches.** Step 88 argued that both
+    purposes take the `repo_url` fallback or neither does, which is true
+    and is not the only way to get two spellings. Two *rows* can name
+    one directory, because `UNIQUE(project_id, checkout_path)` compares
+    strings. Upstream keys `seen_roots` on `str(root)` and drops the
+    second; this port kept both and invented an `edit-work` line. That
+    is the defect `where_view`'s decision 1 calls the worse of its two.
+
+    **The empty `repo_url` was the serious one**, and it was filed as
+    the footnote. `Some("")` joins to a relative path, so the command
+    hashed whatever file of that name was in the working directory,
+    called it `checkout`, and exited 1 for drift. Upstream falls back to
+    the canonical path and exits 0.
+
+    After the change the same script reports 0 of 7 differing, on stdout
+    and exit code both.
+
+    ### The rule, asked of every short string
+
+    ```text
+    stored        str(Path(stored))
+    /x/           /x                  /a//b and /a/./b likewise lose one
+    /a/../b       /a/../b             kept: it may cross a symlink
+    //x           //x                 exactly two is POSIX's
+    ///x          /x                  three or more are one
+    (empty)       .
+    ```
+
+    The new arm, `every_spelling_is_rooted_as_pathlib_spells_it`, sends
+    every string of up to seven characters from `/`, `.` and `a`, plus
+    eight that alphabet cannot spell, through upstream's own
+    `get_checkout_path` in both branches: 3,288 strings, 2,175 of which
+    pathlib changes. The method is called on an instance that skipped
+    `__init__`, so its `if self.repo_url:` and `://` guards are the
+    reference's and not a restatement. It needs no database.
+
+    ### What the oracle had to stop doing
+
+    `checkout_parity.rs` found *which row* was resolved by looking up the
+    path `checkout_root` returned. That stops working once the function
+    respells it, and two rows may respell alike. Each row now goes in
+    under a token naming its id, so `resolve` stays unexported, which is
+    the trade step 88 declined to make.
+
+    Its guard that every leaf is a plain basename existed to keep these
+    paths out, so it is replaced by the half still needed: a leaf must
+    stay under the case's scratch root.
+
+    ### The sabotages
+
+    Each applied to a separate copy with its own target directory, and
+    run against `checkout_parity`, the library's `checkouts` and
+    `pathlib` tests, and the `file where` and `summary` view tests.
+
+    ```text
+    sabotage                                  cases     strings       hermetic
+    CONTROL: a pattern absent from the file   -- did not apply --
+    CONTROL: a pattern replaced by itself     ok        ok            ok
+    the row branch returns the stored string  2 of 21   2175 of 3288  RED
+    the repo_url branch does                  1 of 21   2171 of 3288  RED
+    an empty repo_url is a path again         1 of 21   1 of 3288     RED
+    two leading slashes collapse              ok        243 of 3288   RED
+    a `.` component is kept                   1 of 21   1058 of 3288  RED
+    nothing left spells the empty string      ok        34 of 3288    RED
+    the `no_baseline` arm is deleted          ok        ok            RED
+    the two-spellings case names two trees    ok        ok            RED
+    the empty-repo_url case becomes a URL     ok        ok            RED
+    ```
+
+    Rows 6 and 8 are what the string arm is for: no database case holds
+    either shape, and nobody would have thought to add one. The last two
+    are fixture defects, so the coverage guard is the only thing that
+    should go red, and is.
+
+    **Three earlier runs were thrown away.** The first run's no-edit
+    control came out red, on a bug in the new `summary` test; a control
+    whose pattern is absent runs nothing and could not have shown it.
+    The second was stopped when an *unsabotaged* copy failed the dedup
+    test. The two copies shared a target directory, and cargo hashes a
+    workspace member by its path relative to the workspace root, so the
+    clean copy had linked the sabotaged library. The third was two
+    instances of the harness editing one copy at once.
+
+    ### Following upstream's `no_baseline`
+
+    The baseline gate was red before the first edit: `sweep`, 2
+    unexpected of 113. One was the ingestion pane, whose hourly run
+    landed between the two binaries. The other was upstream moving.
+    `summary` gained a fifth reconcile status the same evening
+    (templedb's migration 170), painted muted as `· reachable, no
+    baseline`, where this port printed `? no_baseline` in yellow. It is
+    one arm of one `match`, ported here because no step can be gated
+    past it, and pinned by a painted assertion.
+
+    No schema change: the mirror declines to copy that column's CHECK so
+    that a future status would still load, and this was one.
+
+    ### What is not done
+
+    **No sweep row sees any of this.** Live exposure is still 0,
+    re-measured 2026-12-25: of 131 `checkouts` rows and 15 path-shaped
+    `repo_url`s, none is respelled, none is empty, and no project has
+    two active rows for one directory.
+
+    **The seven-database comparison of the two binaries is a one-off.**
+    What stands is its two halves: the `root` arm holds the strings to
+    CPython's, and a `where_view` test holds that equal strings are one
+    mirror.
+
+    **`materialize::checkout_dir_for` still keeps its own spelling** for
+    a `SUDO_USER` holding a `/`, for the reason its comment gives.
+
+    **`PURPOSE_WRITE` is still absent**, and it is the one item left in
+    *This port resolves three of Python's four checkout purposes*.
 
 ### The verdict that had no caller
 

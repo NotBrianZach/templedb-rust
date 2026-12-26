@@ -79,14 +79,14 @@
 //! therefore asserts that **no** case holds a tie, so the omission is a
 //! property of the table rather than of nobody having looked.
 //!
-//! **A path `pathlib` would normalise.** `get_checkout_path` returns
-//! `Path(...)` and `checkout_root` returns the string, so the two differ
-//! on any path with a trailing slash, a `//`, or a `.` component — see
-//! *Known gaps*, where it is recorded with its measurement and nominated
-//! as the next step. Every case here carries an already-normalised path,
-//! which is what the live table holds for all 119 of its rows; a case
-//! that stopped doing so would turn this target red, which is the
-//! correct behaviour for a divergence nobody has closed yet.
+//! # A path `pathlib` would respell
+//!
+//! Step 88 declined to compare these and recorded the divergence
+//! instead. Step 89 closed it, so they are in the table now: four cases
+//! carry a spelling `str(Path(...))` changes, or an empty `repo_url`,
+//! and [`every_spelling_is_rooted_as_pathlib_spells_it`] asks the same
+//! question of every short string rather than of the shapes somebody
+//! thought of.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -310,7 +310,8 @@ print("-- ok")
 #[derive(Clone, Copy)]
 struct Row {
     id: i64,
-    /// The directory's basename under the case's scratch root. A leaf
+    /// The directory's name under the case's scratch root, joined
+    /// verbatim — so `tree/` is stored with its slash. A leaf
     /// the case's `dirs` omits is the absent directory — declared by
     /// omission rather than by a naming convention, so a typo in a leaf
     /// name cannot silently turn a tree absent.
@@ -366,8 +367,8 @@ const STRANGER: i64 = 7003;
 
 /// `#[rustfmt::skip]` for `backend_parity.rs`'s reason, which is the
 /// table's legibility rather than a preference: a `Row` is six fields
-/// and rustfmt puts each on its own line, so seventeen cases become six
-/// hundred lines and a reader can no longer see which column differs
+/// and rustfmt puts each on its own line, so the table becomes several
+/// hundred lines longer and a reader can no longer see which column differs
 /// between two rows of one case. The trade is that edits inside this
 /// constant are not formatted either, and it is the same trade the other
 /// case table in this port already makes.
@@ -631,6 +632,60 @@ const CASES: &[Case] = &[
         session_id_env: Some("7002"),
         session_name_env: None,
     },
+    Case {
+        name: "one-tree-spelled-two-ways",
+        about: "two rows, one directory. `UNIQUE(project_id, checkout_path)` compares \
+                strings, so `tree` and `tree/` are both storable, and `file where` \
+                dedupes its two purposes on `str(root)` — so the spelling decides \
+                whether one tree is reported once or twice",
+        rows: &[
+            Row { id: 240, leaf: "tree",  at: Some("2026-10-01 00:00:00"), kind: Some("canonical"), is_active: 1, session: None },
+            Row { id: 241, leaf: "tree/", at: Some("2026-10-02 00:00:00"), kind: Some("edit"),      is_active: 1, session: None },
+        ],
+        sessions: &[],
+        dirs: &["tree", "tree/"],
+        repo_url: None,
+        session_id_env: None,
+        session_name_env: None,
+    },
+    Case {
+        name: "a-stored-path-pathlib-would-respell",
+        about: "a doubled separator and a `.` component go, and a `..` stays, because \
+                it may cross a symlink. `resolve` returns the row's own spelling and \
+                `get_checkout_path` does not, so the two arms expect different strings",
+        rows: &[
+            Row { id: 250, leaf: ".//canonical/.", at: Some("2026-10-01 00:00:00"), kind: Some("canonical"), is_active: 1, session: None },
+            Row { id: 251, leaf: "edit/../edit",   at: Some("2026-10-02 00:00:00"), kind: Some("edit"),      is_active: 1, session: None },
+        ],
+        sessions: &[],
+        dirs: &["canonical", ".//canonical/.", "edit", "edit/../edit"],
+        repo_url: None,
+        session_id_env: None,
+        session_name_env: None,
+    },
+    Case {
+        name: "a-repo-url-pathlib-would-respell",
+        about: "the same respelling in the other branch, which has its own `Path(...)` \
+                upstream and its own call here",
+        rows: &[],
+        sessions: &[],
+        dirs: &["repo", "repo//"],
+        repo_url: Some(RepoUrl::Leaf("repo//")),
+        session_id_env: None,
+        session_name_env: None,
+    },
+    Case {
+        name: "an-empty-repo-url",
+        about: "`if self.repo_url:` is falsy for the empty string, so this is the \
+                `ValueError` a NULL gets and not a path relative to the working \
+                directory",
+        rows: &[],
+        sessions: &[],
+        dirs: &[],
+        repo_url: Some(RepoUrl::Literal("")),
+        session_id_env: None,
+        session_name_env: None,
+    },
 ];
 
 /// The scratch root for one (arm, case) pair.
@@ -846,17 +901,27 @@ fn port_lines(case: &Case, dir: &Path) -> Vec<String> {
             .collect::<Vec<_>>()
             .join(" ")
     ));
+    // Which *row*, through a function that returns a directory. Each row
+    // is handed over under a token naming its id, so the answer says
+    // which one was taken whatever its path is — matching on the path
+    // stopped working when `checkout_root` began respelling it, and two
+    // rows may respell alike.
+    let token = |c: &templedb_db::Checkout| format!("/row-{}", c.id);
+    let by_token = |p: &str| rows.iter().find(|c| token(c) == p);
+    let tokens: Vec<templedb_db::Checkout> = rows
+        .iter()
+        .map(|c| templedb_db::Checkout {
+            path: token(c),
+            ..c.clone()
+        })
+        .collect();
+    let token_is_dir = |p: &str| by_token(p).is_some_and(|c| is_dir(&c.path));
     for (label, purpose) in PURPOSES {
-        let got = templedb_db::checkout_root(&rows, None, *purpose, session, &is_dir, &is_live);
-        // The row by its path, which `UNIQUE(project_id, checkout_path)`
-        // makes unambiguous. `None` and a `repo_url` fallback are both
-        // `<none>` here, because the fallback is the *root*'s answer and
-        // not a row at all — the two are separated by the `root` lines
-        // below.
-        let where_ = match got
-            .as_deref()
-            .and_then(|p| rows.iter().find(|c| c.path == p))
-        {
+        // No `repo_url`: the fallback is the *root*'s answer and not a
+        // row, and the `root` lines below are where it is compared.
+        let got =
+            templedb_db::checkout_root(&tokens, None, *purpose, session, &token_is_dir, &is_live);
+        let where_ = match got.as_deref().and_then(by_token) {
             Some(c) => format!("{} {}", c.id, c.path),
             None => "<none>".to_string(),
         };
@@ -964,6 +1029,142 @@ fn every_case_resolves_the_row_cpython_resolves() {
 #[ignore = "needs the installed `templedb` package and its interpreter"]
 fn every_case_roots_the_directory_cpython_roots() {
     compare("root", &["root "]);
+}
+
+/// `SyncManager.get_checkout_path` over many strings, in both branches.
+///
+/// Upstream's own method, not a restatement of it: the instance skips
+/// `__init__` (which would want a database) and is given the two inputs
+/// the method reads. So the `if self.repo_url:` guard and the `://` test
+/// are the reference's too, and a respelling added upstream anywhere in
+/// the method would show.
+const PY_SPELL: &str = r#"
+import sys
+from sync.manager import SyncManager
+mgr = SyncManager.__new__(SyncManager)
+mgr.project_slug = "oracle"
+row = None
+mgr.get_checkout_row = lambda purpose=None: row
+for s in sys.stdin.buffer.read().decode("utf-8").split("\n")[:-1]:
+    row, mgr.repo_url = {"checkout_path": s}, None
+    resolved = str(mgr.get_checkout_path())
+    row, mgr.repo_url = None, s
+    try:
+        fallback = str(mgr.get_checkout_path())
+    except ValueError:
+        fallback = "<none>"
+    sys.stdout.buffer.write(("%s\t%s\n" % (resolved, fallback)).encode("utf-8"))
+"#;
+
+/// Every string of up to seven characters from `/`, `.` and `a`, plus
+/// the shapes that alphabet cannot spell.
+///
+/// Exhaustive because the rules interact — a `.` between two slashes at
+/// the front of a path with two leading slashes — and a list of examples
+/// holds the interactions its author thought of.
+fn spellings() -> Vec<String> {
+    let mut all = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..7 {
+        let to = all.len();
+        for i in from..to {
+            for c in ['/', '.', 'a'] {
+                all.push(format!("{}{c}", all[i]));
+            }
+        }
+        from = to;
+    }
+    all.extend(
+        [
+            "templedb://oracle",
+            "://",
+            "/a://b",
+            "a:/b/",
+            " /",
+            "/é//x/",
+            "a\\b//",
+            "~/x/",
+        ]
+        .map(str::to_string),
+    );
+    all
+}
+
+/// Both branches of [`templedb_db::checkout_root`] spell a path as
+/// upstream's `Path(...)` does, for every string in [`spellings`].
+#[test]
+#[ignore = "needs the installed `templedb` package and its interpreter"]
+fn every_spelling_is_rooted_as_pathlib_spells_it() {
+    use std::io::Write as _;
+    let corpus = spellings();
+    let (interpreter, pythonpath) = reference_runtime();
+    let mut child = Command::new(&interpreter)
+        .arg("-c")
+        .arg(PY_SPELL)
+        .env("PYTHONPATH", &pythonpath)
+        .env("TEMPLEDB_PATH", "/nonexistent/checkout-parity.sqlite")
+        .env_remove("TEMPLEDB_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot run {interpreter}: {e}"));
+    let mut stdin = child.stdin.take().unwrap();
+    let input: String = corpus.iter().map(|s| format!("{s}\n")).collect();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().unwrap();
+    let _ = writer.join().expect("the stdin writer thread panicked");
+    assert!(
+        out.status.success(),
+        "the reference failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 from the reference");
+    let theirs: Vec<&str> = stdout.lines().collect();
+    assert_eq!(theirs.len(), corpus.len(), "one answer per string");
+
+    let mut respelled = 0;
+    let mut wrong = Vec::new();
+    for (s, theirs) in corpus.iter().zip(&theirs) {
+        let row = [templedb_db::Checkout {
+            id: 1,
+            path: s.clone(),
+            kind: Some("canonical".to_string()),
+            session_id: None,
+        }];
+        let root = |rows: &[templedb_db::Checkout], url: Option<&str>| {
+            templedb_db::checkout_root(
+                rows,
+                url,
+                templedb_db::Purpose::Build,
+                None,
+                &|_| true,
+                &|_| false,
+            )
+            .unwrap_or_else(|| "<none>".to_string())
+        };
+        let ours = format!("{}\t{}", root(&row, None), root(&[], Some(s)));
+        if theirs.split('\t').next() != Some(s) {
+            respelled += 1;
+        }
+        if ours != *theirs {
+            wrong.push(format!("{s:?}: cpython {theirs:?}, port {ours:?}"));
+        }
+    }
+    println!(
+        "{} strings, {respelled} of them respelled by pathlib",
+        corpus.len()
+    );
+    // The premise: a corpus pathlib leaves alone would agree with a port
+    // that did nothing.
+    assert!(respelled > 0 && respelled < corpus.len());
+    assert!(
+        wrong.is_empty(),
+        "{} of {} strings are rooted differently; the first few:\n{}",
+        wrong.len(),
+        corpus.len(),
+        wrong[..wrong.len().min(10)].join("\n")
+    );
 }
 
 /// Upstream's resolution query is still the query this port ports.
@@ -1100,6 +1301,33 @@ fn the_case_table_reaches_every_input_the_decision_reads() {
             "a `repo_url` that is a URL",
             &|c: &Case| matches!(c.repo_url, Some(RepoUrl::Literal(u)) if u.contains("://")),
         ),
+        ("an empty `repo_url`", &|c: &Case| {
+            matches!(c.repo_url, Some(RepoUrl::Literal("")))
+        }),
+        (
+            "a `repo_url` pathlib respells",
+            &|c: &Case| matches!(c.repo_url, Some(RepoUrl::Leaf(l)) if respelled(l)),
+        ),
+        ("a stored path pathlib respells", &|c: &Case| {
+            c.rows.iter().any(|r| respelled(r.leaf))
+        }),
+        ("a `..` pathlib keeps", &|c: &Case| {
+            c.rows.iter().any(|r| r.leaf.split('/').any(|s| s == ".."))
+        }),
+        // Both rows extant and in different buckets, or the two purposes
+        // take one row and the case has stopped being about spelling.
+        ("one directory under two spellings", &|c: &Case| {
+            c.rows.iter().any(|a| {
+                c.rows.iter().any(|b| {
+                    a.kind == Some("canonical")
+                        && b.kind == Some("edit")
+                        && a.leaf != b.leaf
+                        && a.leaf.trim_end_matches('/') == b.leaf.trim_end_matches('/')
+                        && c.dirs.contains(&a.leaf)
+                        && c.dirs.contains(&b.leaf)
+                })
+            })
+        }),
         ("a directory that is absent", &|c: &Case| {
             c.rows.iter().any(|r| !c.dirs.contains(&r.leaf))
         }),
@@ -1216,18 +1444,32 @@ fn the_case_table_reaches_every_input_the_decision_reads() {
              tie one column over",
             case.name
         );
-        for leaf in case.dirs {
-            let joined = Path::new("/root").join(leaf).to_string_lossy().into_owned();
-            assert_eq!(
-                joined,
-                format!("/root/{leaf}"),
-                "`{}`'s leaf {leaf:?} is not a plain basename, so the path it builds may \
-                 be one `pathlib` would normalise — the divergence this target's header \
-                 declines to compare and *Known gaps* records",
+        // Joined verbatim, so an absolute leaf would *replace* the root
+        // and the case would create and stat a directory outside it.
+        let repo = match case.repo_url {
+            Some(RepoUrl::Leaf(l)) => Some(l),
+            _ => None,
+        };
+        for leaf in case
+            .dirs
+            .iter()
+            .copied()
+            .chain(case.rows.iter().map(|r| r.leaf))
+            .chain(repo)
+        {
+            assert!(
+                Path::new("/root").join(leaf).starts_with("/root"),
+                "`{}`'s leaf {leaf:?} escapes the case's scratch root",
                 case.name
             );
         }
     }
+}
+
+/// Whether `pathlib` drops a component of this leaf. An empty one or a
+/// `.`, spelled out here and not asked of the function under test.
+fn respelled(leaf: &str) -> bool {
+    leaf.split('/').any(|s| s.is_empty() || s == ".")
 }
 
 /// A leaf the table omits is really absent from the disk.

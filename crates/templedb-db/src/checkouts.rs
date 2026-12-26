@@ -133,6 +133,7 @@
 use crate::clock::Clock;
 use crate::session::SessionId;
 use crate::store::Store;
+use crate::tree::pathlib_str;
 use crate::value::Value;
 use anyhow::{Context, Result};
 
@@ -446,6 +447,22 @@ pub fn resolve<'a>(
 /// that cannot exist. Reproduced including the test, which is
 /// `'://' not in str(repo_url)` and therefore also rejects a path with
 /// a `://` anywhere in it rather than only a scheme prefix.
+///
+/// An **empty** `repo_url` is refused too, because upstream's outer
+/// guard is `if self.repo_url:` and `''` is falsy. Until step 89 this
+/// returned `Some("")`, which joins to a path relative to the process's
+/// working directory: `file where` hashed whatever file of that name was
+/// there and reported it as a drifted checkout.
+///
+/// # The answer is respelled, and a caller depends on that
+///
+/// Upstream returns `Path(...)` and its callers use `str()` of it, so
+/// both branches go through [`pathlib_str`]. That is not cosmetic.
+/// `file where` drops the second of two purposes that share a root by
+/// comparing the *strings*, and `UNIQUE(project_id, checkout_path)`
+/// allows `/x` and `/x/` as two rows. Returned verbatim, those are two
+/// roots and one directory gets reported twice. [`resolve`] itself
+/// returns the row untouched, as upstream's does.
 pub fn checkout_root(
     rows: &[Checkout],
     repo_url: Option<&str>,
@@ -455,10 +472,10 @@ pub fn checkout_root(
     is_live: &dyn Fn(i64) -> bool,
 ) -> Option<String> {
     if let Some(c) = resolve(rows, purpose, session, is_dir, is_live) {
-        return Some(c.path.clone());
+        return Some(pathlib_str(&c.path));
     }
     match repo_url {
-        Some(u) if !u.contains("://") => Some(u.to_string()),
+        Some(u) if !u.is_empty() && !u.contains("://") => Some(pathlib_str(u)),
         _ => None,
     }
 }
@@ -1688,6 +1705,24 @@ mod tests {
         assert_eq!(probe(Some("templedb://neko-lan-host")), None);
         assert_eq!(probe(Some("https://github.com/x/y")), None);
         assert_eq!(probe(None), None);
+        // `if self.repo_url:` is falsy for `''`, so it is a NULL and not
+        // the relative path `""`.
+        assert_eq!(probe(Some("")), None);
+        // Respelled as `str(Path(...))` spells it, in this branch and in
+        // the resolved one below.
+        assert_eq!(probe(Some("/repo//x/")).as_deref(), Some("/repo/x"));
+        assert_eq!(
+            checkout_root(
+                &[c(1, "/canon/", "canonical", None)],
+                None,
+                Purpose::Edit,
+                None,
+                &all_dirs,
+                &none_live
+            )
+            .as_deref(),
+            Some("/canon")
+        );
         // A resolved row outranks the fallback.
         let rows = vec![c(1, "/canon", "canonical", None)];
         assert_eq!(

@@ -1579,6 +1579,49 @@ pub(crate) fn pathlib_basename(path: &str) -> &str {
         .unwrap_or("")
 }
 
+/// `str(PurePosixPath(path))` — the spelling pathlib gives a path back
+/// in, which is not always the spelling it was handed.
+///
+/// Step 89, for [`crate::checkout_root`]. The same parse as
+/// [`pathlib_basename`] directly above, keeping every surviving
+/// component instead of the last one:
+///
+/// ```text
+/// "/x/"      "/x"        a trailing slash is an empty component
+/// "/a//b"    "/a/b"      so is a doubled one
+/// "/a/./b"   "/a/b"      `.` is dropped
+/// "/a/../b"  "/a/../b"   `..` is NOT: it may cross a symlink
+/// "//x"      "//x"       exactly two leading slashes are POSIX's
+/// "///x"     "/x"        three or more are one
+/// ""         "."         and a path with nothing left is `.`
+/// ```
+///
+/// Not [`std::path::Path`], which compares by component but keeps the
+/// string it was built from: `Path::new("/x/")` equals
+/// `Path::new("/x")` and prints a different one. A caller that keys a
+/// set on the *string*, as upstream's `seen_roots` does, sees the
+/// difference.
+///
+/// Checked against the reference interpreter over every string of up to
+/// seven characters from `/`, `.` and `a`, by `checkout_parity.rs`.
+pub(crate) fn pathlib_str(path: &str) -> String {
+    let root = match path.bytes().take_while(|b| *b == b'/').count() {
+        0 => "",
+        2 => "//",
+        _ => "/",
+    };
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    let spelled = format!("{root}{}", parts.join("/"));
+    if spelled.is_empty() {
+        ".".to_string()
+    } else {
+        spelled
+    }
+}
+
 /// `sha256(bytes)`, lowercase hex.
 ///
 /// A second copy of `fileset::hash_bytes`, which is private to that
@@ -2213,6 +2256,34 @@ mod tests {
         ];
         for (path, want) in cases {
             assert_eq!(pathlib_basename(path), want, "basename of {path:?}");
+        }
+    }
+
+    /// `str(PurePosixPath(p))`, at one example per rule.
+    ///
+    /// Measured against the 3.13.15 interpreter the launcher `exec`s.
+    /// This is the hermetic half; the exhaustive one is
+    /// `checkout_parity.rs`, which needs that interpreter.
+    #[test]
+    fn a_path_is_spelled_the_way_pathlib_spells_it() {
+        let cases: [(&str, &str); 14] = [
+            ("/tmp/x", "/tmp/x"),
+            ("/tmp/x/", "/tmp/x"),
+            ("/tmp//x", "/tmp/x"),
+            ("/tmp/./x", "/tmp/x"),
+            ("/tmp/x/.", "/tmp/x"),
+            ("/tmp/a/../b", "/tmp/a/../b"),
+            ("//tmp/x", "//tmp/x"),
+            ("///tmp/x", "/tmp/x"),
+            ("/", "/"),
+            ("//", "//"),
+            ("./a", "a"),
+            ("", "."),
+            ("./", "."),
+            ("/tmp/.x", "/tmp/.x"),
+        ];
+        for (path, want) in cases {
+            assert_eq!(pathlib_str(path), want, "spelling of {path:?}");
         }
     }
 

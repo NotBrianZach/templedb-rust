@@ -130,6 +130,11 @@ pub enum Found {
 /// that Python does not print, which is exactly the class of invented
 /// mirror decision 1 above is about.
 ///
+/// The key is a string on both sides, so it is only as good as the
+/// spelling: `/x` and `/x/` are one root to `str(Path(...))` and two to
+/// this set. [`templedb_db::checkout_root`] does the respelling, since
+/// step 89, and this function compares what it is given.
+///
 /// **The no-checkout fallback is the canonical path.** With neither
 /// purpose resolving — no active `checkouts` row and a `repo_url` that
 /// is a URL — Python falls back to
@@ -503,6 +508,41 @@ mod tests {
         );
         assert_eq!(ms.len(), 1);
         assert_eq!(ms[0].label, "checkout ");
+    }
+
+    /// Two **rows** naming one directory are one mirror too.
+    ///
+    /// Through [`templedb_db::checkout_root`] rather than with two
+    /// literals, because the respelling is there and the dedup is here
+    /// and only the pair of them has the property. The first assertion
+    /// is the premise: the purposes really do take different rows.
+    #[test]
+    fn one_directory_spelled_two_ways_is_one_mirror() {
+        let row = |id, path: &str, kind: &str| templedb_db::Checkout {
+            id,
+            path: path.to_string(),
+            kind: Some(kind.to_string()),
+            session_id: None,
+        };
+        let mirrors = |edit: &str| {
+            let rows = [row(1, "/trees/proj", "canonical"), row(2, edit, "edit")];
+            let root = |p| templedb_db::checkout_root(&rows, None, p, None, &|_| true, &|_| false);
+            let (build, edit) = (
+                root(templedb_db::Purpose::Build),
+                root(templedb_db::Purpose::Edit),
+            );
+            templedb_mirrors(
+                Path::new("/home/x"),
+                "proj",
+                "a.txt",
+                build.as_deref(),
+                edit.as_deref(),
+            )
+            .len()
+        };
+        assert_eq!(mirrors("/trees/other"), 2);
+        assert_eq!(mirrors("/trees/proj/"), 1);
+        assert_eq!(mirrors("/trees/./proj"), 1);
     }
 
     /// Neither purpose resolves — no active `checkouts` row and a

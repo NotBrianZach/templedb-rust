@@ -13,12 +13,12 @@
 //! guard is `p.upper() == 'README'`; they are `None`, because the guard
 //! is only consulted for paths a case-*sensitive* pattern already
 //! matched. The pattern count was asserted at 240 from a glance at the
-//! list; it is 179. The skip list was called five patterns; it is six,
+//! list; it was 179. The skip list was called five patterns; it is six,
 //! because one source line holds two.
 //!
 //! So the unit tests are regression guards on an answer this file
 //! establishes, rather than the establishment of it. That ordering is
-//! the whole reason this test exists: the table is 179 ordered regexes
+//! the whole reason this test exists: the table is 180 ordered regexes
 //! with four guards and eight unanchored entries, and the failure mode
 //! is not "a pattern is missing" — it is "a pattern is there and
 //! answers a slightly different question", which no amount of reading
@@ -26,7 +26,7 @@
 //!
 //! # The corpus, and why it is generated rather than sampled
 //!
-//! **24,757 paths** from a cross product: 229 literal basenames and
+//! **24,865 paths** from a cross product: 230 literal basenames and
 //! extensions the table names, under twelve directory prefixes, with
 //! eight suffix decorations plus an Emacs-lock form. The size is
 //! `debug_assert`ed in [`corpus`] rather than only written here, for
@@ -177,7 +177,7 @@ const ATOMS: &[&str] = &[
     // Misc.
     "robots.txt", ".htaccess",
     // Generic configs.
-    "a.yml", "a.yaml", "a.jsonc", "a.json", "a.toml", "a.ini", "a.cfg",
+    "a.yml", "a.yaml", "a.jsonc", "a.json", "a.webmanifest", "a.toml", "a.ini", "a.cfg",
     "a.conf", "a.properties",
     // Interfaces.
     "a.proto", "a.graphql", "a.xml",
@@ -246,7 +246,7 @@ fn corpus() -> Vec<String> {
     out.push(String::new());
     // The size is asserted rather than described, because the README
     // quotes it and a number in prose decays — the standing lesson of
-    // `gate_counts.rs`. 229 atoms under 12 prefixes with 8 decorations,
+    // `gate_counts.rs`. 230 atoms under 12 prefixes with 8 decorations,
     // plus one `.#` form per (prefix, atom), plus `.DS_Store` and `~`
     // per prefix, plus the empty path.
     debug_assert_eq!(

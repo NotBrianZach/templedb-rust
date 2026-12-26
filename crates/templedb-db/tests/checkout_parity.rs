@@ -38,6 +38,10 @@
 //!     `file where` actually calls and the only one of the three whose
 //!     `repo_url` fallback exists at all.
 //!
+//! Step 90 added a fourth: **the writer's tree, or its refusal**, from
+//! [`templedb_db::resolve_for_write`] against `resolve(PURPOSE_WRITE)`,
+//! with the refusal's message compared as well as the fact of it.
+//!
 //! The row is identified by its path rather than by an exported
 //! `resolve`: `checkouts::resolve` is `pub` in its module and
 //! deliberately not re-exported, and the live table declares
@@ -107,6 +111,11 @@ mod scratch;
 /// its own database file — the separation is the file, not the row.
 const PROJECT_ID: i64 = 1;
 const PROJECT_SLUG: &str = "oracle";
+
+/// A project whose slug is the empty string, and an id with no row: the
+/// two ways upstream's refusal falls back to naming the id.
+const UNNAMED_ID: i64 = 2;
+const ABSENT_ID: i64 = 3;
 
 /// The reference interpreter and its `PYTHONPATH`, read out of the
 /// `templedb` launcher.
@@ -263,7 +272,7 @@ c.close()
 /// separately.
 const PY_RESOLVE: &str = r#"
 import inspect, re, sys
-from repositories.checkout_repository import CheckoutRepository
+from repositories.checkout_repository import CheckoutRepository, NoEditCheckout
 from sync.manager import SyncManager
 
 project_id = int(sys.argv[1])
@@ -297,6 +306,16 @@ for purpose in (CheckoutRepository.PURPOSE_BUILD,
         print("root %s %s" % (purpose, mgr.get_checkout_path(purpose)))
     except ValueError:
         print("root %s <none>" % purpose)
+
+# `quiet=True` as `_has_write_tree`, the one caller, passes it. The two
+# further ids are a project with an empty slug and no project at all.
+for pid in (project_id, int(sys.argv[3]), int(sys.argv[4])):
+    try:
+        row = repo.resolve(pid, CheckoutRepository.PURPOSE_WRITE, quiet=True)
+        said = "ok %d %s" % (row['id'], row['checkout_path'])
+    except NoEditCheckout as e:
+        said = "refused " + str(e).replace("\n", "\\n")
+    print("write %d %s" % (pid, said))
 
 sid = repo.current_session_id()
 print("session %s" % ("<none>" if sid is None else sid))
@@ -743,6 +762,9 @@ fn sql_for(case: &Case, dir: &Path) -> String {
             None => "NULL".to_string(),
         }
     ));
+    sql.push_str(&format!(
+        "INSERT INTO projects (id, slug, name) VALUES ({UNNAMED_ID}, '', 'Unnamed');\n"
+    ));
     for s in case.sessions {
         sql.push_str(&format!(
             "INSERT INTO vcs_sessions (id, name, author, started_at, ended_at) \
@@ -819,6 +841,8 @@ fn run_reference(case: &Case, db: &Path) -> Vec<String> {
         .arg(PY_RESOLVE)
         .arg(PROJECT_ID.to_string())
         .arg(PROJECT_SLUG)
+        .arg(UNNAMED_ID.to_string())
+        .arg(ABSENT_ID.to_string())
         .env("PYTHONPATH", &pythonpath)
         .env("TEMPLEDB_PATH", db)
         .stdin(Stdio::null())
@@ -941,6 +965,16 @@ fn port_lines(case: &Case, dir: &Path) -> Vec<String> {
             got.as_deref().unwrap_or("<none>")
         ));
     }
+    for id in [PROJECT_ID, UNNAMED_ID, ABSENT_ID] {
+        let rows = templedb_db::active_checkouts(&store, id).expect("the active rows");
+        let name = templedb_db::refusal_name(&store, id).expect("the refusal's name");
+        out.push(
+            match templedb_db::resolve_for_write(&rows, &name, session, &is_dir, &is_live) {
+                Ok(c) => format!("write {id} ok {} {}", c.id, c.path),
+                Err(e) => format!("write {id} refused {}", e.to_string().replace('\n', "\\n")),
+            },
+        );
+    }
     out.push(format!(
         "session {}",
         session.map_or("<none>".to_string(), |s| s.get().to_string())
@@ -1029,6 +1063,16 @@ fn every_case_resolves_the_row_cpython_resolves() {
 #[ignore = "needs the installed `templedb` package and its interpreter"]
 fn every_case_roots_the_directory_cpython_roots() {
     compare("root", &["root "]);
+}
+
+/// The tree a writer may have, or the refusal it gets instead.
+///
+/// The refusal's text is compared as well as the fact of it: it names
+/// the project and both remedies, and is all a refused caller sees.
+#[test]
+#[ignore = "needs the installed `templedb` package and its interpreter"]
+fn every_case_refuses_the_writer_cpython_refuses() {
+    compare("write", &["write "]);
 }
 
 /// `SyncManager.get_checkout_path` over many strings, in both branches.
@@ -1354,6 +1398,15 @@ fn the_case_table_reaches_every_input_the_decision_reads() {
                     })
             },
         ),
+        // What separates a writer from an editor: with an edit tree on
+        // disk and free the two agree, so a table of only such cases
+        // would pass a `resolve_for_write` that never refused.
+        ("rows and no edit tree a writer may have", &|c: &Case| {
+            !c.rows.is_empty() && !c.rows.iter().any(|r| writable(c, r))
+        }),
+        ("an edit tree a writer may have", &|c: &Case| {
+            c.rows.iter().any(|r| writable(c, r))
+        }),
         ("a NULL `kind`", &|c: &Case| {
             c.rows.iter().any(|r| r.kind.is_none())
         }),
@@ -1464,6 +1517,16 @@ fn the_case_table_reaches_every_input_the_decision_reads() {
             );
         }
     }
+}
+
+/// An active edit tree, on disk, that no other live session holds.
+fn writable(c: &Case, r: &Row) -> bool {
+    let live = |id| c.sessions.iter().any(|s| s.id == id && s.ended.is_none());
+    let in_a_session = c.session_id_env.is_some() || c.session_name_env.is_some();
+    r.kind == Some("edit")
+        && r.is_active == 1
+        && c.dirs.contains(&r.leaf)
+        && r.session.is_none_or(|id| !live(id) || in_a_session)
 }
 
 /// Whether `pathlib` drops a component of this leaf. An empty one or a

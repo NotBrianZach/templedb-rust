@@ -141,8 +141,8 @@ pub use checkouts::{
     clear_snapshots, create_or_update as create_or_update_checkout,
     current_session as current_checkout_session, deactivate as deactivate_checkout,
     delete_checkout, edit_session, find_stale_checkouts, is_writable, live_sessions,
-    orphaned_snapshots, path_exists, prune_orphaned_snapshots, repo_url, Checkout, CheckoutKind,
-    EditSession, Purpose, StaleCheckout,
+    orphaned_snapshots, path_exists, prune_orphaned_snapshots, refusal_name, repo_url,
+    resolve_for_write, Checkout, CheckoutKind, EditSession, NoEditCheckout, Purpose, StaleCheckout,
 };
 pub use classify::{
     classify_path, is_ignored_path, pattern_count, skip_pattern_count, GENERIC_TEXT_TYPE,

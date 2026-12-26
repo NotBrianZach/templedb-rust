@@ -58,22 +58,19 @@
 //!
 //! # What is deliberately *not* ported
 //!
-//! `resolve` has four purposes and this has three. `PURPOSE_WRITE`
-//! exists to refuse — it raises rather than handing a writer the
-//! published tree — it belongs to the tree *layer* of the porting
-//! order's step 27, which writes, and it has no reader in this port to
-//! verify it against. Porting a refusal nothing calls is how an
-//! untested branch gets trusted. [`Purpose`] therefore stops one short
-//! of four, so a future caller has to add the branch rather than
-//! discover that a guard it assumed was there is not.
+//! Every purpose is here, and the fourth is not a [`Purpose`].
+//! `PURPOSE_WRITE` exists to refuse: it raises rather than handing a
+//! writer the published tree. [`resolve`] answers with an `Option`, and
+//! upstream's note on `NoEditCheckout` says why that shape will not do —
+//! every attempt to express "there is no safe tree" as a value was
+//! dropped by some call site. So it is a function of its own,
+//! [`resolve_for_write`], returning a `Result`. The variant stays absent
+//! so that `resolve(rows, Purpose::Write, ..)` cannot be written.
 //!
-//! **`PURPOSE_SCAN` was the second of the two and is now ported**, by
-//! step 4 of the tree layer, under exactly the condition this note set:
-//! [`crate::working_state_staleness`] is a reader that asks for it, so
-//! the branch has something to be checked against. Its one difference
-//! from [`Purpose::Edit`] — declining to adopt — is what the whole
-//! purpose exists for, and is the reason `vcs status` can resolve one
-//! tree for its header and a different one for its scan.
+//! It was held back until step 90 because "porting a refusal nothing
+//! calls is how an untested branch gets trusted". Nothing calls it yet
+//! (its two upstream callers are `vcs add` and `vcs commit`), but it is
+//! no longer untested: `checkout_parity.rs` asks CPython.
 //!
 //! Python's three warnings are also not reproduced. They go to stderr,
 //! where the README already records that the wording is this port's
@@ -112,23 +109,15 @@
 //! checkout`, `admin checkout-gc`, `edit`) are each a separate step,
 //! and none of them can be written until these exist.
 //!
-//! ## `_refuse_write` is still not here, and the reason is new
+//! ## `_refuse_write` is not one of them
 //!
-//! The fifth writer is not a writer. `_refuse_write` raises
-//! `NoEditCheckout`, and `PURPOSE_WRITE` is the resolve branch that
-//! calls it — so it belongs with [`Purpose`] above and not with these.
-//! The note on *What is deliberately not ported* still holds for it,
-//! and it now holds for a reason that was *measured* rather than
-//! assumed: `PURPOSE_WRITE` has exactly two callers in the whole of
-//! upstream, `vcs add` and `vcs commit`, both through
-//! `cli/commands/vcs.py`'s `_has_write_tree`, and this port has neither
-//! command. `templedb commit <slug> <dir>` does **not** go through it,
-//! which is worth saying because that command is ported and it would be
-//! the obvious guess.
-//!
-//! So the condition [`Purpose::Scan`] eventually met — "a reader that
-//! asks for it" — is still unmet here, and the step that meets it is
-//! whichever of `vcs add` / `vcs commit` lands first.
+//! The fifth writer is not a writer: it raises, so it is
+//! [`NoEditCheckout`] beside [`resolve_for_write`]. `PURPOSE_WRITE` has
+//! exactly two callers upstream, `vcs add` and `vcs commit`, both
+//! through `cli/commands/vcs.py`'s `_has_write_tree`, and this port has
+//! neither command. `templedb commit <slug> <dir>` does **not** go
+//! through it, which is worth saying because that command is ported and
+//! it would be the obvious guess.
 
 use crate::clock::Clock;
 use crate::session::SessionId;
@@ -159,8 +148,8 @@ pub struct Checkout {
 
 /// Which tree a caller is asking for.
 ///
-/// Two of Python's four, and the two it is safe for a reader to have —
-/// see the module note.
+/// Three of Python's four. The fourth refuses instead of answering, so
+/// it is [`resolve_for_write`] and not a variant — see the module note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     /// `publish`'s materialised tree. Python's `PURPOSE_BUILD`.
@@ -184,11 +173,8 @@ pub enum Purpose {
     /// merely stale and stranding the work in a dead session's
     /// workspace is not.
     ///
-    /// Added in step 4 of the tree layer, which this module's own note
-    /// said was the condition for having it: "porting a refusal nothing
-    /// calls is how an untested branch gets trusted", and
-    /// [`crate::working_state_staleness`] is the caller. `PURPOSE_WRITE`
-    /// is still absent for exactly that reason.
+    /// Added in step 4 of the tree layer, with
+    /// [`crate::working_state_staleness`] as the caller.
     Scan,
 }
 
@@ -382,50 +368,139 @@ pub fn resolve<'a>(
         // being identical, since owning a tree is precisely what makes
         // a scanner willing to write from it.
         Purpose::Edit | Purpose::Scan => {
-            let edits: Vec<&Checkout> =
-                rows.iter().filter(of_kind("edit")).filter(extant).collect();
-
-            // 1. A tree this session owns. Returned even if it is far
-            //    behind the database: `templedb edit` reuses a
-            //    workspace without re-materialising it, so an owned
-            //    tree can be arbitrarily stale, and Python warns here
-            //    rather than declining.
-            if let Some(sid) = session {
-                if let Some(mine) = edits.iter().find(|c| c.session_id == Some(sid.get())) {
-                    return Some(mine);
-                }
-            }
-
-            // 2. A tree nobody live is using, adopted. Python warns
-            //    when there is more than one and takes the newest
-            //    either way, so the two arms differ only in the
-            //    warning — which is stderr and is not reproduced.
+            // Steps 1 and 2 are `edit_tree`, which `Purpose::Scan` asks
+            // not to adopt.
             //
-            //    `Purpose::Scan` skips this step and only this step.
-            //    Upstream spells it `edits = []` before the same
-            //    filter, which has the same effect and keeps "and
-            //    otherwise?" in one place; the condition is here
-            //    instead because clearing a `Vec` the next line reads
-            //    is the kind of trick that survives one refactor and
-            //    not two.
-            if purpose == Purpose::Edit {
-                if let Some(free) = edits
-                    .iter()
-                    .find(|c| c.session_id.is_none_or(|s| !is_live(s)))
-                {
-                    return Some(free);
-                }
-            }
-
             // 3. Every edit tree belongs to another live session, or
             //    there are none. Both fall back to the canonical tree,
             //    which is correct for a project nobody is editing and
-            //    is the data-loss path `PURPOSE_WRITE` exists to
-            //    refuse — a distinction that costs this module nothing
-            //    because it has no writer.
-            canonical().or_else(newest)
+            //    is the data-loss path [`resolve_for_write`] refuses.
+            edit_tree(rows, purpose == Purpose::Edit, session, is_dir, is_live)
+                .or_else(canonical)
+                .or_else(newest)
         }
     }
+}
+
+/// The edit tree this caller may use, or `None` when there is not one.
+///
+/// The two steps [`resolve`] and [`resolve_for_write`] have in common.
+/// One function because upstream has one: a writer and an editor differ
+/// in what follows a `None`, and two copies of this could come to
+/// disagree about which tree a commit is taken from.
+fn edit_tree<'a>(
+    rows: &'a [Checkout],
+    adopt: bool,
+    session: Option<SessionId>,
+    is_dir: &dyn Fn(&str) -> bool,
+    is_live: &dyn Fn(i64) -> bool,
+) -> Option<&'a Checkout> {
+    let edits: Vec<&Checkout> = rows
+        .iter()
+        .filter(|c| c.kind.as_deref() == Some("edit"))
+        .filter(|c| is_dir(&c.path))
+        .collect();
+
+    // 1. A tree this session owns. Returned even if it is far behind
+    //    the database: `templedb edit` reuses a workspace without
+    //    re-materialising it, so an owned tree can be arbitrarily
+    //    stale, and Python warns here rather than declining.
+    if let Some(sid) = session {
+        if let Some(mine) = edits.iter().find(|c| c.session_id == Some(sid.get())) {
+            return Some(mine);
+        }
+    }
+
+    // 2. A tree nobody live is using, adopted. Python warns when there
+    //    is more than one and takes the newest either way, so the two
+    //    arms differ only in the warning — which is stderr and is not
+    //    reproduced.
+    //
+    //    `Purpose::Scan` skips this step and only this step. Upstream
+    //    spells it `edits = []` before the same filter, which has the
+    //    same effect; it is a parameter here because clearing a `Vec`
+    //    the next line reads is the kind of trick that survives one
+    //    refactor and not two.
+    if !adopt {
+        return None;
+    }
+    edits
+        .into_iter()
+        .find(|c| c.session_id.is_none_or(|s| !is_live(s)))
+}
+
+/// There is no tree this caller may write to — upstream's exception of
+/// the same name.
+///
+/// `Display` is upstream's message to the byte, both remedies included,
+/// and `checkout_parity.rs` holds it there. The wording is matched, where
+/// this port's other errors are its own, because the message is the
+/// whole product of a refusal: it names the command that fixes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoEditCheckout {
+    /// What the message calls the project; see [`refusal_name`].
+    pub project: String,
+}
+
+impl std::fmt::Display for NoEditCheckout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let p = &self.project;
+        write!(
+            f,
+            "{p} has no edit workspace this caller may write to, so \
+             there is no safe target: the trees that remain are the one \
+             `publish` materialises and any belonging to a live session. \
+             Committing against the published tree reverts whatever the \
+             DB holds that the tree does not; writing into another \
+             session's tree stages someone else's work.\n\
+             \x20 Make your own:   templedb edit {p}\n\
+             \x20 Or name a tree:  templedb commit {p} <dir>"
+        )
+    }
+}
+
+impl std::error::Error for NoEditCheckout {}
+
+/// The tree a writer may commit from: `resolve(PURPOSE_WRITE)`.
+///
+/// [`Purpose::Edit`] up to the point where that falls back, and a
+/// refusal from there on. The fallback hands over the published tree, or
+/// failing that any row at all, and a commit reconciled against either
+/// reverts what the database holds and the tree does not.
+///
+/// No rows is a refusal too, not a `None`. Upstream closed that hole
+/// separately: such a project passed the write check, then took the
+/// `repo_url` fallback and wrote into an imported source directory.
+///
+/// `project` is only read by the message; [`refusal_name`] produces it.
+pub fn resolve_for_write<'a>(
+    rows: &'a [Checkout],
+    project: &str,
+    session: Option<SessionId>,
+    is_dir: &dyn Fn(&str) -> bool,
+    is_live: &dyn Fn(i64) -> bool,
+) -> std::result::Result<&'a Checkout, NoEditCheckout> {
+    edit_tree(rows, true, session, is_dir, is_live).ok_or_else(|| NoEditCheckout {
+        project: project.to_string(),
+    })
+}
+
+/// What [`NoEditCheckout`] calls a project: its slug, or its id when
+/// there is no row or the slug is empty.
+///
+/// Upstream's `(row or {}).get('slug') or str(project_id)`, so an empty
+/// slug is falsy and takes the id as a missing project does.
+pub fn refusal_name(store: &dyn Store, project_id: i64) -> Result<String> {
+    let row = store
+        .query_opt(
+            "SELECT slug FROM projects WHERE id = ?1",
+            &[Value::from(project_id)],
+        )
+        .context("naming a project in a refusal")?;
+    let slug = row.map(|r| r.get_opt_string(0)).transpose()?.flatten();
+    Ok(slug
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| project_id.to_string()))
 }
 
 /// The directory `purpose` resolves to, reproducing
@@ -1688,6 +1763,89 @@ mod tests {
                 .path,
             "/canon"
         );
+    }
+
+    /// A writer gets exactly the tree an editor gets, or a refusal; it
+    /// never gets the canonical tree or a scratch one.
+    ///
+    /// Each row pairs the two answers over one list, because the claim is
+    /// where they part.
+    #[test]
+    fn a_writer_is_refused_where_an_editor_falls_back() {
+        let canon = || c(1, "/canon", "canonical", None);
+        let mine = Some(SessionId::in_test(7));
+        let live = |s: i64| s != 5;
+        // Rows, session, the editor's tree, the writer's.
+        type Asked<'a> = (
+            Vec<Checkout>,
+            Option<SessionId>,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+        let table: Vec<Asked> = vec![
+            (vec![], None, None, None),
+            (vec![canon()], None, Some("/canon"), None),
+            (
+                vec![c(2, "/scratch", "scratch", None)],
+                None,
+                Some("/scratch"),
+                None,
+            ),
+            (
+                vec![c(2, "/theirs", "edit", Some(9)), canon()],
+                mine,
+                Some("/canon"),
+                None,
+            ),
+            (
+                vec![c(2, "/gone", "edit", Some(7)), canon()],
+                mine,
+                Some("/canon"),
+                None,
+            ),
+            (
+                vec![c(3, "/free", "edit", None), c(2, "/mine", "edit", Some(7))],
+                mine,
+                Some("/mine"),
+                Some("/mine"),
+            ),
+            (
+                vec![c(2, "/ended", "edit", Some(5)), canon()],
+                mine,
+                Some("/ended"),
+                Some("/ended"),
+            ),
+        ];
+        let is_dir = |p: &str| p != "/gone";
+        for (rows, session, editor, writer) in &table {
+            let edit = resolve(rows, Purpose::Edit, *session, &is_dir, &live);
+            assert_eq!(edit.map(|c| c.path.as_str()), *editor, "edit {rows:?}");
+            let write = resolve_for_write(rows, "alpha", *session, &is_dir, &live);
+            assert_eq!(
+                write.as_ref().ok().map(|c| c.path.as_str()),
+                *writer,
+                "write {rows:?}"
+            );
+            if let Err(e) = write {
+                assert_eq!(e.project, "alpha");
+            }
+        }
+    }
+
+    /// The slug, and the id for a project with no row.
+    #[test]
+    fn a_refusal_names_the_project_or_its_id() {
+        let s = testdb::fixture();
+        assert_eq!(refusal_name(&s, 1).unwrap(), "alpha");
+        assert_eq!(refusal_name(&s, 999).unwrap(), "999");
+        let said = NoEditCheckout {
+            project: "alpha".to_string(),
+        }
+        .to_string();
+        assert!(said.ends_with(
+            "someone else's work.\n  Make your own:   templedb edit alpha\n  \
+             Or name a tree:  templedb commit alpha <dir>"
+        ));
     }
 
     /// The `repo_url` fallback and the `://` guard, which is the whole

@@ -11,7 +11,7 @@
 //!
 //! `table.rs` was the first whose subject is a Python *method* rather
 //! than a command. This is the first whose subject is a Python *module
-//! constant*: a 179-entry ordered list of `(regex, type_name,
+//! constant*: a 180-entry ordered list of `(regex, type_name,
 //! test_func)` triples that the scanner, the importer and this command
 //! consult and that no SQL touches. It is carried here rather than in
 //! `templedb-cli` because
@@ -44,7 +44,7 @@
 //!
 //! # `continue`, not `return`, when a guard fails
 //!
-//! Four of the 179 entries carry a `test_func`, and Python's loop body
+//! Four of the 180 entries carry a `test_func`, and Python's loop body
 //! is:
 //!
 //! ```python
@@ -104,7 +104,7 @@
 //! Compiling the pattern strings means the table in this file can be
 //! diffed against `scanner.py`'s table line by line, and a transcription
 //! error is a visible textual difference. A shape-classified table turns
-//! all 179 entries into judgment calls, each of which is a place to be
+//! all 180 entries into judgment calls, each of which is a place to be
 //! subtly wrong — `(^|/)Dockerfile\.` is a path *segment* prefix and not
 //! a basename prefix, `\.prettierrc` is unanchored at both ends,
 //! `\.env` matches `.environment` — and none of those mistakes looks
@@ -418,6 +418,8 @@ const FILE_TYPE_PATTERNS: &[(&str, &str, Option<Guard>)] = &[
     (r"\.ya?ml$", "config_yaml", None),
     (r"\.jsonc$", "config_json", None),
     (r"\.json$", "config_json", None),
+    // Web app manifests, as in `scanner.py`.
+    (r"\.webmanifest$", "config_json", None),
     (r"\.toml$", "config_toml", None),
     (r"\.(ini|cfg|conf|properties)$", "config_file", None),
 
@@ -835,6 +837,15 @@ mod tests {
         // Same shape in the skip table.
         assert!(is_ignored_path("a.orig"));
         assert!(!is_ignored_path("a.orig\n"));
+    }
+
+    #[test]
+    fn a_web_app_manifest_is_json() {
+        assert_eq!(classify_path("manifest.webmanifest"), Some("config_json"));
+        assert_eq!(
+            classify_path("public/play/site.webmanifest"),
+            Some("config_json")
+        );
     }
 
     /// `\.shtml\.template$` is reachable, which the table's own comment

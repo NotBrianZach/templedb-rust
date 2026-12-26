@@ -120,9 +120,9 @@ is in *Known gaps*. The scoring function itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-835 tests run by `cargo test`, and since 2026-11-17 every number in
+838 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 732 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
+hand: 735 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
 formatting the SQL layer cannot see, 6 in `tests/sweep_coverage.rs`,
 which checks the parity sweep still covers every command this binary
 has — see *Checking the checker* — 11 in `tests/gate_counts.rs`,
@@ -246,7 +246,7 @@ the filesystem and not merely in the declaration; without it three
 cases would quietly stop testing their subject while every comparison
 went on agreeing.
 Those seventeen — the hermetic tests in the seven targets just listed — are
-in the default run and the forty-one beside them in those same files are
+in the default run and the forty-two beside them in those same files are
 not, which is
 deliberate: a case table whose rows have started colliding, or a guard
 that has stopped reaching one of its two callers, should fail in the
@@ -336,14 +336,14 @@ first whose fence is the fixture's own timestamps rather than a digest
 or a retry. `just doctor-oracle` runs it; see step 74, and in
 particular the two of step 73's seven sabotages that the sweep reported
 as identical.
-69 more are `#[ignore]`d because they need
+70 more are `#[ignore]`d because they need
 `python3`: 3 drive CPython's `difflib` as a reference oracle for *both*
 renderers, 3 drive CPython's `sqlite3` to pin the clock's
 arithmetic against `julianday` — one of them CPython's
 `datetime.strptime` instead, which is the *other* parser the same
 column goes through — 3 drive CPython's
-`importer.scanner` over a generated corpus of 24,757 paths to pin the
-179-entry path classifier `file retype` is a function of, plus the
+`importer.scanner` over a generated corpus of 24,865 paths to pin the
+180-entry path classifier `file retype` is a function of, plus the
 *other* `classify_path` — the three-line checkout-role rule on
 `repositories.checkout_repository`, which shares its name and decides
 which directory a write targets — and 41 drive
@@ -525,7 +525,7 @@ from the day it was written and was wrong on both days, which is what
 recounting off the recipe list rather than incrementing found. See
 *The check that could not fail*.
 
-And 4 drive CPython's `CheckoutRepository` — the resolution half of
+And 5 drive CPython's `CheckoutRepository` — the resolution half of
 `repositories.checkout_repository`, whose *other* half, the three-line
 `classify_path`, has been pinned since step 40 — over
 generated databases, each with real directories on disk, to answer the
@@ -550,8 +550,9 @@ this tree that catches them from the Python side. The fourth is step
 89's: upstream's own `get_checkout_path`, called on every string of up
 to seven characters from `/`, `.` and `a`, because both its branches
 return `Path(...)` and the spelling that gives back decides whether
-`file where` reports one tree once or twice. `just checkout-oracle`
-runs all of them.
+`file where` reports one tree once or twice. The fifth is step 90's: the
+tree a *writer* may have, or the refusal it gets instead, message
+included. `just checkout-oracle` runs all of them.
 
 The last five of the seven
 targets need more than the standard library — they import the
@@ -1487,14 +1488,11 @@ port lacks on 2026-11-15**, and the split is worth stating precisely
 because this paragraph read as though the whole of it were out of
 reach. Resolution is a `SELECT` over `checkouts` plus a `stat`, and
 `file where` needs it to say which directory it is hashing — so
-`checkouts.rs` ports the two purposes a *reader* can have,
-`PURPOSE_BUILD` and `PURPOSE_EDIT`. What is still absent is the two
-that exist to *refuse*: `PURPOSE_WRITE`, which declines to hand a
-writer the published tree, and `PURPOSE_SCAN`, which declines to adopt
-a stale one. Those are the ones `vcs commit`'s guards are made of, they
-have no reader here to verify them against, and `Purpose` has two
-variants rather than four so that a future writer has to add the branch
-rather than inherit a guard that was never exercised. See
+`checkouts.rs` ported the two purposes a *reader* can have,
+`PURPOSE_BUILD` and `PURPOSE_EDIT`. The two that decline something came
+later: `PURPOSE_SCAN`, which will not adopt a stale tree, in step 4 of
+the tree layer, and `PURPOSE_WRITE`, which will not hand a writer the
+published tree, in step 90. All four are held to CPython's answers. See
 *The resolver the hardcoded paths were standing in for*.
 
 ### Deferred, not refused — decided 2026-10-31
@@ -3536,27 +3534,14 @@ Differences that are not deliberate and are not yet closed.
   own wording. Same class as the error-message gap below, and reachable
   only for a file that exists and cannot be read — which no live
   slug/path pair is.
-- **This port resolves three of Python's four checkout purposes**, and
-  the fourth is deliberately absent rather than stubbed.
-  `PURPOSE_WRITE` exists upstream to *refuse* — it declines to hand a
-  writer the published tree — it belongs to the tree layer of step 27,
-  it writes, and it has no reader here to verify it against, so a future
-  caller has to add the branch rather than discover that a guard it
-  assumed was there is not. Python's three resolution
-  warnings are not reproduced either — they are stderr, where this
-  README already records the wording as the port's own, and one of them
-  hashes up to 200 files to decide whether to print.
-
-  **This entry said "two of four" and named `PURPOSE_SCAN` as one of
-  the two missing until 2026-12-25**, and it had been wrong since step 4
-  of the tree layer added `Purpose::Scan` with
-  `working_state_staleness` as its caller — which the module note had
-  made the condition for having it, so the variant arrived exactly as
-  designed and this sentence was never revisited. Corrected where it
-  stands rather than deleted, step 84's rule: the subject's value
-  changed, so the claim is worth keeping as a record of the change.
-  Found by step 88, whose oracle compares all **three** against CPython
-  and would have had nothing to say about a port with two.
+- **`resolve_for_write` has no caller, and Python's three resolution
+  warnings are not printed.** The first is what is left of *This port
+  resolves three of Python's four checkout purposes*, closed by step 90:
+  the refusal is ported and held to CPython's, and its only two upstream
+  callers, `vcs add` and `vcs commit`, are not commands here. The
+  warnings are stderr, where this README already records the wording as
+  the port's own, and one of them hashes up to 200 files to decide
+  whether to print.
 
   This entry said **"`file where` reproduces a probe that can never
   fire"** until 2026-11-15, and that reproduction was of a bug upstream
@@ -5118,7 +5103,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (835), the three self-checks included | yes | yes |
+| unit tests (838), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -5126,7 +5111,7 @@ what needs the live database:
 | `-m`/`-F` resolution, binary against binary, refusal text included | **no** | yes |
 | `summary`'s doctor pane, binary against binary, over ten generated databases | **no** | yes |
 | `get_status`'s five lists and the `--all` grouping on generated databases, plus the key set the renderings are built from, plus `_active_merges` and its `MERGE UNDERWAY` line | **no** | yes |
-| which directory each of the three purposes resolves to, on generated databases with real directories, plus upstream's own `ORDER BY` against this port's | **no** | yes |
+| which directory each of the three reading purposes resolves to and when a writer is refused, on generated databases with real directories, plus upstream's own `ORDER BY` against this port's | **no** | yes |
 | `commit`'s conflict gate, binary against binary, over five generated fixtures | **no** | **no** — `check-all` |
 | `invariant_results`' two dialect arms, on a tie the live table has never held | **no** | **no** — `check-all` |
 | the all-invocation parity sweep, + `summary`'s panes | **no** | yes |
@@ -5254,7 +5239,7 @@ crates/templedb-db/    data layer, one module per command family
                        search files — one query over the view, and the
                        ORDER BY Python does not have
   textsearch.rs        matching, BM25, snippets; no SQL, no backend
-  classify.rs          importer.scanner's 179-entry path classifier and
+  classify.rs          importer.scanner's 180-entry path classifier and
                        its six-entry skip list, in order — the first
                        module here whose subject is a Python module
                        *constant*. Pure, path-only, no SQL, no backend
@@ -5285,7 +5270,8 @@ crates/templedb-db/    data layer, one module per command family
   checkouts.rs         which directory holds a project's content: the
                        read half of the checkout-role resolver, as one
                        pure function over rows plus three predicates.
-                       Two of Python's four purposes, and the one place
+                       All four of Python's purposes, the writer's as a
+                       Result that refuses, and the one place
                        TEMPLEDB_SESSION is read by name — because this
                        lookup, unlike session.rs's, creates nothing
   writer.rs            PgWriter — the one writable handle, outside the
@@ -5529,7 +5515,7 @@ crates/templedb-cli/tests/
 crates/templedb-db/tests/
   difflib_parity.rs    CPython difflib as an oracle (needs python3)
   clock_parity.rs      SQLite julianday as an oracle (needs python3)
-  classify_parity.rs   importer.scanner as an oracle over 24,757
+  classify_parity.rs   importer.scanner as an oracle over 24,865
                        generated paths, plus a coverage check that the
                        corpus reaches every type the table can produce
                        (needs python3 AND the templedb package)
@@ -5598,7 +5584,7 @@ crates/templedb-db/tests/
   checkout_parity.rs   repositories.checkout_repository's resolve as an
                        oracle over generated databases, each
                        with real directories on disk, for the three
-                       purposes `file where` asks about. Four arms: the
+                       reading purposes and the writer's. Five arms: the
                        resolved row plus the sequence it came out of,
                        the resolved DIRECTORY through
                        SyncManager.get_checkout_path — the only one that
@@ -5606,7 +5592,8 @@ crates/templedb-db/tests/
                        own SELECT, sliced out of resolve's source and
                        compared against `active`'s clause, plus every
                        short path spelling through get_checkout_path
-                       with no database at all. That third
+                       with no database at all, and the writer's tree
+                       or its refusal, wording included. The third
                        arm is the only check in this tree that can see a
                        reverted `NULLS LAST` or a deleted `id DESC`
                        from the Python side: SQLite answers the same
@@ -25162,6 +25149,102 @@ step's blocked-reason outliving the blockage — four times now. So:
 
     **`PURPOSE_WRITE` is still absent**, and it is the one item left in
     *This port resolves three of Python's four checkout purposes*.
+    (Step 90 ports it.)
+
+90. **Written 2026-12-26** — **the refusal a caller cannot drop**.
+    `PURPOSE_WRITE` is ported as `checkouts::resolve_for_write`, with
+    `NoEditCheckout` as its error and `refusal_name` for what the message
+    calls the project. `checkout_parity.rs` gains a fifth arm. It was
+    the last item in *This port resolves three of Python's four checkout
+    purposes*, and the one step 89 closes on.
+
+    ### Half of why it was held back had gone
+
+    The entry gave one reason in two parts: nothing here calls it, and so
+    there is nothing to verify it against. The first part still holds.
+    `vcs add` and `vcs commit` are its only two callers upstream, both
+    through `_has_write_tree`, re-counted 2026-12-26, and this port has
+    neither. The second part stopped being true at step 88, whose oracle
+    drives CPython's own `resolve` over generated databases and needs no
+    caller on this side. "Porting a refusal nothing calls is how an
+    untested branch gets trusted" is an argument about *untested*.
+
+    It lands ahead of its caller so that the step porting `vcs add` or
+    `vcs commit` starts from a refusal already held to upstream's.
+
+    ### Why it is not `Purpose::Write`
+
+    `resolve` returns `Option<&Checkout>`, so a fourth variant would
+    refuse by returning `None`, which is also what an ordinary reader
+    gets for a project with no rows. Upstream's note on `NoEditCheckout`
+    is about exactly that: "every previous attempt to express 'there is
+    no safe tree' as a value ... was dropped by at least one of the call
+    sites". So the writer has its own function and its own type,
+    `Result<&Checkout, NoEditCheckout>`, and `resolve(rows,
+    Purpose::Write, ..)` does not compile.
+
+    The two steps an editor and a writer share, the tree this session
+    owns and then a tree nobody live is using, moved into one private
+    `edit_tree` that both call. They differ only in what follows a
+    `None`: `resolve` falls back and `resolve_for_write` refuses.
+
+    ### The message is compared too
+
+    Elsewhere the wording of an error is this port's own. Here the text
+    names the project and both remedies and is all a refused caller sees,
+    so it is upstream's to the byte and the arm diffs it. Upstream calls
+    `resolve` with `quiet=True` here, and so does the oracle.
+
+    The project is named by `slug or str(project_id)`, so an empty slug
+    takes the id as a missing project does. Every generated database now
+    holds a project with an empty slug, and the arm asks about that one
+    and about an id with no row as well as about its subject. Of the 21
+    cases, 11 give the writer a tree and 10 refuse.
+
+    ### The sabotages
+
+    One build of a separate copy, each mutant switched on by an
+    environment variable, against the three database arms and the
+    library's `checkouts` tests. Cases that disagree with CPython, of 21:
+
+    ```text
+    sabotage                                  row   root  writer  hermetic
+    CONTROL: the same build, none switched on   0      0       0  ok
+    fall back to the canonical tree             0      0       3  RED
+    fall back to the newest row                 0      0       5  RED
+    never adopt, as `Scan` does not             0      0       8  RED
+    a tree another live session holds           1      1       1  RED
+    ownership is not looked at                  3      3       3  RED
+    an absent directory still counts            2      2       2  RED
+    an empty slug is used as it is              0      0      21  ok
+    the message loses its explanation           0      0      21  RED
+    ```
+
+    The first three are what the new arm is for: the older arms are blind
+    to all of them. The next three break `edit_tree`, which is why every
+    arm sees them. The empty slug is held by the oracle alone, because
+    the hermetic fixture has no such project. The two new entries in the
+    case-table guard were not sabotaged.
+
+    ### Live exposure
+
+    Run once against the live database with no session in the
+    environment, 2026-12-26: upstream refuses a writer in **27 of 27**
+    projects, 18 of which have no active checkout row. That is the
+    ordinary state, not an edge: a writer is let in by the workspace its
+    own session made.
+
+    ### What is not done
+
+    **No command reaches it**, so no sweep row does, and `_has_write_tree`
+    itself, which logs the message and returns false, is not ported. Its
+    exit code and stream belong to the command that calls it.
+
+    **Five sentences still described a port with two or three
+    purposes**, four of them wrong since step 4 of the tree layer.
+    Corrected where they stand: *Reads only, deliberately*, *Known gaps*,
+    *Layout*, *The resolver the hardcoded paths were standing in for* and
+    `Purpose`'s own doc comment.
 
 ### The verdict that had no caller
 
@@ -26352,14 +26435,13 @@ as `neko-lan-host`'s `templedb://neko-lan-host`. Reproduced including
 the shape of the test — Python's `'://' not in str(repo_url)` rejects a
 path with a `://` anywhere in it rather than only a scheme prefix.
 
-**Two of Python's four purposes are deliberately absent.**
-`PURPOSE_WRITE` exists to refuse — it declines to hand a writer the
-published tree — and `PURPOSE_SCAN` declines to adopt a stale tree,
-because a whole-tree scan records an absent file as a deletion. Both
-belong to step 27, both exist for writers, and neither has a reader
-here to verify it against. `Purpose` therefore has two variants rather
-than four with two unreachable: a future caller has to add the branch
-rather than discover that a guard it assumed was there is not. Python's
+**Two of Python's four purposes were left out of this step, and both
+have arrived since.** `PURPOSE_SCAN` declines to adopt a stale tree,
+because a whole-tree scan records an absent file as a deletion; it is a
+`Purpose` variant. `PURPOSE_WRITE` declines to hand a writer the
+published tree; it is `resolve_for_write` and deliberately *not* a
+variant, because `resolve` returns an `Option` and a refusal must not be
+something a caller can drop. See step 90. Python's
 three warnings are not reproduced either — they are stderr, where this
 README already records the wording as the port's own, and
 `_warn_if_behind` hashes up to 200 files to decide whether to print.

@@ -112,9 +112,19 @@
 //! command at all: [`the_guard_reaches_vcs_commit_staged_too`], which
 //! asks the port alone and so needs neither an interpreter nor a row.
 //!
+//! # The one-line guard needs a shell in between
+//!
+//! Step 93 ports `collapsed_expansion`, which reads the *parent's*
+//! `-c` string and has no opinion unless the parent is a shell. The
+//! parent of every case above is this test binary, so the table cannot
+//! see it. [`every_shell_shape_agrees_with_pythons`] puts a real `bash
+//! -c` in between and runs [`SHAPES`] through both binaries, and
+//! [`the_detector_agrees_with_cpythons_over_a_generated_corpus`] asks
+//! the reference's own functions about lines no shell was run on.
+//!
 //! # `#[ignore]`d, and run by `just message-oracle`
 //!
-//! The two comparing tests need the installed `templedb` on PATH as the
+//! The comparing tests need the installed `templedb` on PATH as the
 //! reference implementation, which `cargo test` cannot promise and a
 //! Nix sandbox does not have — step 60's reason, and the recipe is
 //! enforced by `gate_counts.rs`'s
@@ -690,5 +700,449 @@ fn the_case_names_are_distinct() {
     assert!(
         !names.contains(&"fixtures"),
         "a case named `fixtures` collides with the root `write_fixtures` builds"
+    );
+}
+
+/// The one-line guard's own sentence, less the first character.
+const LOSS_SENTENCE: &str = "he shell deleted part of this message before it got here.";
+
+/// One `bash -c` string, and whether the guard sees the loss in it.
+///
+/// `{T}` stands for `<binary> commit <slug> <dir>`.
+struct Shape {
+    about: &'static str,
+    line: &'static str,
+    caught: bool,
+}
+
+const fn shape(about: &'static str, line: &'static str, caught: bool) -> Shape {
+    Shape {
+        about,
+        line,
+        caught,
+    }
+}
+
+/// Down to the apostrophe every line loses its spans to the shell, so a
+/// `false` there is a miss: upstream's, reproduced. Below it are the
+/// lines upstream means to let through, and one for the order of the two
+/// guards.
+///
+/// Four causes. Bash `exec`s the last command of a `-c` string rather
+/// than forking, so it is no longer the parent. `shlex` takes `;` and
+/// `)` for ordinary characters and glues them to the argument. And a
+/// joined `-m"…"` or `--message=…` is not a flag token of its own. And an
+/// apostrophe in a comment leaves the whole line unreadable to `shlex`.
+const SHAPES: &[Shape] = &[
+    shape(
+        "followed by a command",
+        "{T} -m \"fix `true` now\" && true",
+        true,
+    ),
+    shape(
+        "a spaced semicolon",
+        "{T} -m \"fix `true` now\" ; exit $?",
+        true,
+    ),
+    shape("a second line", "{T} -m \"fix `true` now\"\ntrue", true),
+    shape("in a pipeline", "{T} -m \"fix `true` now\" | cat", true),
+    shape("$( )", "{T} --message \"fix $(true) now\" && true", true),
+    shape(
+        "an unset variable",
+        "{T} -m \"to $TDB_UNSET_93 now\" && true",
+        true,
+    ),
+    shape(
+        "an unset ${ }",
+        "{T} -m \"to ${TDB_UNSET_93} now\" && true",
+        true,
+    ),
+    shape(
+        "the whole message but a word",
+        "{T} -m \"`true` $(true)x\" && true",
+        true,
+    ),
+    shape(
+        "eval, one level down",
+        "eval '{T} -m \"fix `true` now\"' ; true",
+        true,
+    ),
+    shape(
+        "two shells down",
+        "bash -c '{T} -m \"fix `true` now\"; true' ; true",
+        false,
+    ),
+    shape(
+        "a wrapper that execs",
+        "bash -c '{T} -m \"fix `true` now\"' ; true",
+        true,
+    ),
+    shape(
+        "alone, so bash execs it",
+        "{T} -m \"fix `true` now\"",
+        false,
+    ),
+    shape(
+        "last, so bash execs it",
+        "cd / && {T} -m \"fix `true` now\"",
+        false,
+    ),
+    shape(
+        "a glued semicolon",
+        "{T} -m \"fix `true` now\"; exit $?",
+        false,
+    ),
+    shape(
+        "a glued parenthesis",
+        "({T} -m \"fix `true` now\"); true",
+        false,
+    ),
+    shape("joined to -m", "{T} -m\"fix `true` now\" && true", false),
+    shape(
+        "joined to --message",
+        "{T} --message=\"fix `true` now\" && true",
+        false,
+    ),
+    shape(
+        "an apostrophe elsewhere",
+        "{T} -m \"fix `true` now\" && true # it's",
+        false,
+    ),
+    shape(
+        "one span of two gave text",
+        "{T} -m \"a `true` $(echo b)\" && true",
+        false,
+    ),
+    shape(
+        "gave text",
+        "{T} -m \"bump to $(echo a1b2)\" && true",
+        false,
+    ),
+    shape("single-quoted", "{T} -m 'fix `true` now' && true", false),
+    shape("escaped", "{T} -m \"fix \\`true\\` now\" && true", false),
+    shape(
+        "a clean sibling vouches",
+        "true -m \"x `true`\"; {T} -m \"x \" && true",
+        false,
+    ),
+    shape(
+        "a newline as well, and the newline guard is first",
+        "{T} -m \"a\nb `true`\" && true",
+        false,
+    ),
+];
+
+/// `(exit code, stdout, stderr)` from one shape through a real shell.
+fn run_shape(bin: &str, arm: &str, at: usize) -> (Option<i32>, String, String) {
+    let dir = root(arm, &format!("shape-{at}"));
+    let line = SHAPES[at]
+        .line
+        .replace("{T}", &format!("{bin} commit {SLUG} {DIR}"));
+    let output = Command::new("bash")
+        .args(["-c", &line])
+        .env("TEMPLEDB_PATH", dir.join("empty.sqlite"))
+        .env_remove("BASH_ENV")
+        .env_remove("TDB_UNSET_93")
+        .env_remove("TEMPLEDB_URL")
+        .env_remove("TEMPLEDB_WRITE_URL")
+        .env_remove("TEMPLEDB_RS_ALLOW_WRITES")
+        .env_remove("TEMPLEDB_LOG_LEVEL")
+        .env_remove("TEMPLEDB_SESSION_ID")
+        .env_remove("TEMPLEDB_SESSION")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run bash: {e}"));
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// Each shape through both binaries, under a shell that really expanded
+/// it: the contract, whether the guard fired, and the refusal's text.
+///
+/// `caught` is asserted of both sides rather than only compared, so a
+/// shell that stopped `exec`ing its last command, or a parent that was
+/// never a shell, is a failure here and not two sides agreeing.
+#[test]
+#[ignore = "needs the installed templedb on PATH as the reference implementation"]
+fn every_shell_shape_agrees_with_pythons() {
+    // Four at a time: a reference start is over a second.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(shape) = SHAPES.get(at) else { break };
+                let (py_code, py_out, py_err) = run_shape("templedb", "shape-py", at);
+                let (rs_code, rs_out, rs_err) = run_shape(RS, "shape-rs", at);
+                let text = |err: &str, prefix| {
+                    refusal(err, prefix)
+                        .map(|t| t.chars().skip(1).collect::<String>())
+                        .filter(|t| t.starts_with(LOSS_SENTENCE))
+                };
+                let py = text(&py_err, PY_PREFIX);
+                let rs = text(&rs_err, RS_PREFIX);
+                if (py_code, &py_out) != (rs_code, &rs_out)
+                    || py != rs
+                    || py.is_some() != shape.caught
+                {
+                    failures.lock().unwrap().push(format!(
+                        "{} ({}): wanted caught={}\n--- python {py_code:?}\n{py_out}{py_err}\
+                         --- port {rs_code:?}\n{rs_out}{rs_err}",
+                        shape.about, shape.line, shape.caught
+                    ));
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} of {} shell shapes disagree:\n\n{}",
+        failures.len(),
+        SHAPES.len(),
+        failures.join("\n\n")
+    );
+    eprintln!(
+        "message: {} shell shapes agree, {} of them refused",
+        SHAPES.len(),
+        SHAPES.iter().filter(|s| s.caught).count()
+    );
+}
+
+/// The one-line guard reaches `vcs commit-staged` as well, through a
+/// real shell and with no reference side. Not `#[ignore]`d, for
+/// [`the_guard_reaches_vcs_commit_staged_too`]'s reason.
+#[test]
+fn the_one_line_guard_reaches_both_commit_commands() {
+    let dir = root("staged", "one-line");
+    std::fs::File::create(dir.join("empty.sqlite")).expect("an empty SQLite database");
+    for command in [
+        format!("commit {SLUG} {DIR}"),
+        format!("vcs commit-staged {SLUG}"),
+    ] {
+        let line = format!("{RS} {command} -m \"fix $(true) now\" ; exit $?");
+        let output = Command::new("bash")
+            .args(["-c", &line])
+            .env("TEMPLEDB_PATH", dir.join("empty.sqlite"))
+            .env_remove("BASH_ENV")
+            .env_remove("TEMPLEDB_URL")
+            .env_remove("TEMPLEDB_WRITE_URL")
+            .env_remove("TEMPLEDB_RS_ALLOW_WRITES")
+            .stdin(Stdio::null())
+            .output()
+            .expect("cannot run bash");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command}: {err}");
+        assert!(output.stdout.is_empty(), "{command}: stdout was not empty");
+        assert!(
+            err.contains(LOSS_SENTENCE)
+                && err.contains("you wrote:  -m \"fix $(true) now\"")
+                && err.contains("I received: \"fix  now\""),
+            "{command} did not refuse the loss:\n{err}"
+        );
+    }
+}
+
+/// The reference's interpreter and `PYTHONPATH`, out of its launcher.
+/// Copied per target, for the reason `roster_parity.rs` gives.
+fn reference_runtime() -> (String, String) {
+    let which = Command::new("sh")
+        .args(["-c", "command -v templedb"])
+        .output()
+        .expect("sh must be available");
+    assert!(which.status.success(), "`templedb` must be on PATH");
+    let launcher = String::from_utf8(which.stdout).unwrap().trim().to_string();
+    let script = std::fs::read_to_string(&launcher)
+        .unwrap_or_else(|e| panic!("cannot read the templedb launcher at {launcher}: {e}"));
+    let after = |prefix: &str| {
+        script
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("no `{prefix}` line in {launcher}; its shape has changed"))
+    };
+    (
+        after("exec \"").split('"').next().unwrap().to_string(),
+        after("export PYTHONPATH=")
+            .trim_matches(['\'', '"'])
+            .to_string(),
+    )
+}
+
+/// Answers `<shlex.split> <collapsed_expansion>` per line of
+/// `<inline> <raw>`. Everything is hex, so no quoting is in play.
+const PY_DETECTOR: &str = r#"
+import shlex, sys
+from cli.commit_message import collapsed_expansion
+h = lambda s: 'x' + s.encode().hex()
+for line in sys.stdin:
+    inline, raw = (bytes.fromhex(f[1:]).decode() for f in line.split())
+    try:
+        tokens = ','.join(map(h, shlex.split(raw)))
+    except ValueError:
+        tokens = '!'
+    lost = collapsed_expansion(inline, raw)
+    print(tokens + ' ' + ('-' if lost is None else h(lost)))
+"#;
+
+fn hex(s: &str) -> String {
+    s.bytes().fold(String::from("x"), |mut out, b| {
+        out.push_str(&format!("{b:02x}"));
+        out
+    })
+}
+
+/// Command lines a shell could have been given, each with a message that
+/// could have arrived from it. Seeded, so a failure reproduces.
+///
+/// The arrived text is assembled beside the written one rather than by
+/// running a shell, because the question is what the detector says about
+/// a pair. A tenth of the lines are character noise, for `shlex`.
+fn corpus(n: usize) -> Vec<(String, String)> {
+    let mut seed = 0x9393_9393_u64;
+    let mut below = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as usize % n
+    };
+    // What is written, and what it becomes when nothing is produced.
+    let pieces = [
+        ("fix ", "fix "),
+        ("é–now", "é–now"),
+        (" ", " "),
+        ("use -m here", "use -m here"),
+        ("`vcs commit`", ""),
+        ("$(git x)", ""),
+        ("$( $(a) )", ""),
+        ("${X:-}", ""),
+        ("$HOST", ""),
+        ("$1", ""),
+        ("$", "$"),
+        ("\\`x\\`", "`x`"),
+        ("\\$Y", "$Y"),
+        ("\\\"q\\\"", "\"q\""),
+        ("it's", "it's"),
+        ("\\\\", "\\"),
+    ];
+    let noise = [
+        "'", "\"", "\\", " ", "\n", "\t", "\r", "a", "-m ", "`", "$b", ";", "#", "é", "\u{a0}",
+    ];
+    // The one line written by hand: an escaped sibling vouching for the
+    // rest, which the generator does not reach.
+    let escaped_sibling = (
+        "a $1".to_string(),
+        r#"t -m "a $1`x`" && t -m "a \$1""#.to_string(),
+    );
+    std::iter::once(escaped_sibling)
+        .chain((1..n).map(|_| {
+            if below(10) == 0 {
+                let raw = (0..below(14)).map(|_| noise[below(noise.len())]).collect();
+                return (["a", " ", "b"][below(3)].to_string(), raw);
+            }
+            let mut raw = String::new();
+            let mut inline = String::new();
+            for _ in 0..=below(3) {
+                raw.push_str(["cd /x && ", "", "true; ", "x -m 'other' ; "][below(4)]);
+                raw.push_str("t c p");
+                raw.push_str([" -m ", " --message ", " -m ", " -m", " --message=", " "][below(6)]);
+                let (mut written, mut arrived) = (String::new(), String::new());
+                for _ in 0..=below(4) {
+                    let (w, a) = pieces[below(pieces.len())];
+                    written.push_str(w);
+                    arrived.push_str(a);
+                    if a.is_empty() && below(6) == 0 {
+                        arrived.push_str("out");
+                    }
+                }
+                match below(5) {
+                    0 => {
+                        raw.push_str(&format!("'{written}'"));
+                        arrived = written;
+                    }
+                    _ => raw.push_str(&format!("\"{written}\"")),
+                }
+                inline = arrived;
+                raw.push_str(["", " ", ";", " ; ", " && "][below(5)]);
+            }
+            for _ in 0..below(6).saturating_sub(1) {
+                raw = match below(2) {
+                    0 => format!("eval '{}'", raw.replace('\'', "'\\''")),
+                    _ => {
+                        let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+                        format!("bash -c \"{escaped}\"")
+                    }
+                };
+            }
+            (inline, raw)
+        }))
+        .collect()
+}
+
+/// `shlex_split` and `collapsed_expansion` against CPython's `shlex` and
+/// the reference's own function, over [`corpus`].
+///
+/// The shapes above can only show a disagreement a shell produced. This
+/// one compares the pure half on lines chosen for the splitter: glued
+/// quotes, stray backslashes, unterminated strings, nesting past the
+/// depth bound.
+#[test]
+#[ignore = "needs the installed templedb on PATH as the reference implementation"]
+fn the_detector_agrees_with_cpythons_over_a_generated_corpus() {
+    use std::io::Write;
+    let corpus = corpus(20_000);
+    let input: String = corpus
+        .iter()
+        .map(|(inline, raw)| format!("{} {}\n", hex(inline), hex(raw)))
+        .collect();
+    let (interpreter, pythonpath) = reference_runtime();
+    let mut child = Command::new(&interpreter)
+        .args(["-c", PY_DETECTOR])
+        .env("PYTHONPATH", pythonpath)
+        .env("TEMPLEDB_PATH", root("corpus", "db").join("empty.sqlite"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot run {interpreter}: {e}"));
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap().expect("writing the corpus");
+    assert!(output.status.success(), "the reference failed");
+    let answers = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(answers.lines().count(), corpus.len(), "one answer a line");
+
+    let (mut lost, mut unreadable, mut differ) = (0usize, 0usize, Vec::new());
+    for ((inline, raw), want) in corpus.iter().zip(answers.lines()) {
+        let tokens = templedb_db::shlex_split(raw).map_or("!".to_string(), |tokens| {
+            tokens.iter().map(|t| hex(t)).collect::<Vec<_>>().join(",")
+        });
+        let found = templedb_db::collapsed_expansion(inline, Some(raw));
+        let got = format!("{tokens} {}", found.as_deref().map_or("-".into(), hex));
+        lost += usize::from(!want.ends_with(" -"));
+        unreadable += usize::from(want.starts_with('!'));
+        if got != want {
+            differ.push(format!(
+                "{inline:?} from {raw:?}\n  python {want}\n  port   {got}"
+            ));
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "{} of {} disagree, the first:\n{}",
+        differ.len(),
+        corpus.len(),
+        differ[0]
+    );
+    // The reference's own counts, so the corpus is known to reach both
+    // answers and the splitter's refusal.
+    assert!(lost > 500 && unreadable > 1_000, "{lost} {unreadable}");
+    eprintln!(
+        "message: {} generated lines agree; the reference finds a loss in {lost} \
+         and cannot read {unreadable}",
+        corpus.len()
     );
 }

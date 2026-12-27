@@ -59,7 +59,7 @@
 //!
 //! # Why it is `#[ignore]`d
 //!
-//! It shells out to `python3` *and* needs `importer.scanner` on the
+//! It shells out to CPython *and* needs `importer.scanner` on the
 //! path, which is a stronger requirement than the other two oracles
 //! have — they need only the standard library. `cargo test` must pass
 //! on a machine with neither, so:
@@ -70,9 +70,9 @@
 //!
 //! `just check` and `nix flake check` both run the ignored set.
 //!
-//! The `PYTHONPATH` is read out of the `templedb` launcher on `PATH`
-//! rather than guessed, because that launcher is a generated Nix
-//! wrapper whose second line is the export. Deriving it is the only way
+//! The interpreter and the `PYTHONPATH` are read out of the `templedb`
+//! launcher on `PATH` rather than guessed, because that launcher is a
+//! generated Nix wrapper that exports one and `exec`s the other. Deriving it is the only way
 //! to be sure the oracle imports the *same* `scanner.py` the `templedb`
 //! being diffed against in the sweep imports — a second copy in a
 //! developer's checkout would make this test pass against code that is
@@ -264,13 +264,14 @@ struct Oracle {
     answers: Vec<(String, bool)>,
 }
 
-/// The `PYTHONPATH` the `templedb` launcher on `PATH` exports.
+/// The interpreter **and** the `PYTHONPATH` the `templedb` launcher on
+/// `PATH` uses.
 ///
-/// The launcher is a generated Nix wrapper and its second line is
-/// `export PYTHONPATH='…'`. Read rather than guessed; see the module
-/// header for why a guess would weaken the test rather than only
-/// inconvenience it.
-fn reference_pythonpath() -> String {
+/// Read rather than guessed; see the module header for why a guess
+/// would weaken the test rather than only inconvenience it. The
+/// interpreter half is `tree_parity.rs`'s correction, which this file
+/// took in step 91.
+fn reference_runtime() -> (String, String) {
     let which = Command::new("sh")
         .arg("-c")
         .arg("command -v templedb")
@@ -283,12 +284,28 @@ fn reference_pythonpath() -> String {
     let launcher = String::from_utf8(which.stdout).unwrap().trim().to_string();
     let script = std::fs::read_to_string(&launcher)
         .unwrap_or_else(|e| panic!("cannot read the templedb launcher at {launcher}: {e}"));
+    let mut pythonpath = None;
+    let mut interpreter = None;
     for line in script.lines() {
         if let Some(rest) = line.strip_prefix("export PYTHONPATH=") {
-            return rest.trim_matches('\'').trim_matches('"').to_string();
+            pythonpath = Some(rest.trim_matches('\'').trim_matches('"').to_string());
+        }
+        if let Some(rest) = line.strip_prefix("exec \"") {
+            if let Some((path, _)) = rest.split_once('"') {
+                interpreter = Some(path.to_string());
+            }
         }
     }
-    panic!("no `export PYTHONPATH=` line in {launcher}; the wrapper's shape has changed");
+    (
+        interpreter.unwrap_or_else(|| {
+            panic!(
+                "no `exec \"<interpreter>\"` line in {launcher}; the wrapper's shape has changed"
+            )
+        }),
+        pythonpath.unwrap_or_else(|| {
+            panic!("no `export PYTHONPATH=` line in {launcher}; the wrapper's shape has changed")
+        }),
+    )
 }
 
 fn ask_cpython(paths: &[String]) -> Oracle {
@@ -309,15 +326,16 @@ fn ask_cpython(paths: &[String]) -> Oracle {
         input.push('\n');
     }
 
-    let mut child = Command::new("python3")
+    let (interpreter, pythonpath) = reference_runtime();
+    let mut child = Command::new(&interpreter)
         .arg("-c")
         .arg(ORACLE)
-        .env("PYTHONPATH", reference_pythonpath())
+        .env("PYTHONPATH", pythonpath)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("python3 must be on PATH for this test");
+        .expect("the reference interpreter must start");
 
     // The write goes on its own thread, which `clock_parity.rs` and
     // `difflib_parity.rs` do not need and this one does. They send
@@ -481,15 +499,16 @@ const UNREACHABLE_TYPE_NAMES: &[&str] = &["pm2_config"];
 fn every_type_name_in_the_table_is_reached() {
     // Ask CPython for the table's own name set, so the expectation
     // cannot be a list maintained here.
-    let names = Command::new("python3")
+    let (interpreter, pythonpath) = reference_runtime();
+    let names = Command::new(&interpreter)
         .arg("-c")
         .arg(
             "from importer.scanner import FILE_TYPE_PATTERNS\n\
              print('\\n'.join(sorted({n for _, n, _ in FILE_TYPE_PATTERNS})))",
         )
-        .env("PYTHONPATH", reference_pythonpath())
+        .env("PYTHONPATH", pythonpath)
         .output()
-        .expect("python3 must be on PATH for this test");
+        .expect("the reference interpreter must start");
     assert!(
         names.status.success(),
         "{}",
@@ -557,13 +576,11 @@ fn every_type_name_in_the_table_is_reached() {
 // (three lines, a checkout role). A reader who finds one and assumes
 // the other is covered is the failure this co-location prevents.
 //
-// `python3` from PATH rather than the launcher's interpreter, which is
-// the convention of the two tests above and is safe for a sharper
-// reason than convention: `CheckoutRepository.classify_path` is two
-// `in` tests on a `str`, so it touches no `pathlib` and none of the
-// 3.13-vs-3.14 differences step 39 measured can reach it. Stated
-// because `tree_parity.rs` had to go the other way and the next reader
-// will wonder why this did not.
+// The interpreter is the launcher's, like the two tests above. Nothing
+// in `CheckoutRepository.classify_path` could tell: it is two `in` tests
+// on a `str`. Until step 91 that was the argument for taking `python3`
+// from PATH here, and it was an argument about one function in a file
+// that asks about three.
 
 /// The oracle, importing the reference rather than restating it.
 ///
@@ -685,15 +702,16 @@ fn the_checkout_role_rule_matches_cpythons_checkout_repository() {
         input.push('\n');
     }
 
-    let mut child = Command::new("python3")
+    let (interpreter, pythonpath) = reference_runtime();
+    let mut child = Command::new(&interpreter)
         .arg("-c")
         .arg(ROLE_ORACLE)
-        .env("PYTHONPATH", reference_pythonpath())
+        .env("PYTHONPATH", pythonpath)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("python3 must be on PATH for this test");
+        .expect("the reference interpreter must start");
     // No writer thread, unlike `ask_cpython`: this corpus is ~70 lines
     // in and ~70 out, which is three orders of magnitude inside a pipe
     // buffer. The deadlock that test's comment describes needs ~19,000.

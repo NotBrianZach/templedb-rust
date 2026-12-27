@@ -49,7 +49,7 @@ Rust at all, zero commits, and a single `src/main.py` holding
 | `templedb-rs file mark <proj> <path> --edit-mode` | **the seventh write**, 2026-11-18, and the smallest — one column on one row, no new table and no new column. **All four of its stdout lines are byte-identical to Python's**, measured on a copy and then diffed against Python's captured bytes through the shipping binary with nothing substituted; all four of Python's exit statuses reproduced, and the flag surfaces agree exactly with no allow-list entry. **No deliberate divergence in its own behaviour** — the first write here with none — but two things it inherits: Python's success line names the project the *caller typed*, which fuzzy matching lets name a project that does not exist, and no `project_files` write in this port moves the `updated_at` that a trigger moves upstream. Both in *Known gaps*. See *The mode that is spelled by a NULL* |
 | `templedb-rs materialize <proj> --root DIR [--dry-run] [--force]` | **the ninth write and the first that writes a tree**, 2026-11-29. No Python command to diff against: `materialize_from_db` is a service method with five unported callers, so this is the fourth command here with no counterpart and its stdout is a *choice* — the written root, with counts on stderr. Both halves were verified two steps before the surface existed: the **plan** against CPython's inside a temporary `HOME` (step 46) and the **effect** by materialising two trees in two `HOME`s and comparing them entry for entry on path, permission word, bytes and symlink target, plus what `git` recorded (step 47). **One deliberate restriction:** `--root` is required and the project's canonical checkout is refused, compared through `realpath` so `.` and a symlink cannot walk past it — that tree is what `git-daemon` serves and what flake pins read. **One divergence it reproduces:** the target path is upstream's hardcoded `~/.config/templedb/checkouts/<slug>` and not the `checkouts` resolver this port already holds, because routing it through the better resolver would make the two implementations write different directories on at least one live project. See *The command that was already finished*
 | `templedb-rs admin checkout-gc [proj] [--dry-run] [--force]` | **the tenth write**, 2026-11-30, and the first command here whose *preview* form is byte-diffable: `--dry-run` mutates nothing, so it is a read. Its stdout was **byte-identical to Python's** when it landed — three live edit trees, all three passes, the session name and ended timestamp, the oldest stale blob's timestamp and the four-line rescue recipe included — and **it is not any more, as of 2026-12-01**: the preview prints `has_work[:3]`, and this port's `ORDER BY pf.file_path` on a list Python leaves unordered decides which three. That divergence was documented and measured before this command existed, so the byte-identity was a fact about the live trees holding at most three such files on 2026-11-30 rather than about the port; one tree held six the next day. The row is in the sweep's `EXPECTED` and **the claim that a write's preview form had reached byte-identity is withdrawn**. It still needs **no** entry in the sweep's flag allow-list and no exemption: it is a swept row like a read. The finally-used caller for `classify_edit_tree` and `find_retired_edit_checkouts`, which landed in step 43 and had none for thirteen steps. Retires with `is_active = 0` rather than deleting, deletes only rows whose directory is gone, and **reports the graph orphans without pruning them** — upstream inverts its usual convention there on purpose, because deleting entity rows as a side effect of a checkout sweep is the surprise the convention exists to prevent. **One deliberate divergence:** no stdin prompt. Upstream asks `Remove N stale checkout(s)? (yes/no):` and declines without a tty; this refuses and names `--force` and `--dry-run`, because every caller here is a tool call with no terminal and a confirmation nobody sees is not one. See *The verdict that had no caller*
-| `templedb-rs commit <proj> <dir>` plus `-m`/`-F` and upstream's five guard flags | **the eleventh write**, 2026-12-02, and the one this port had finished in six pieces before it had a surface: the scan (step 42), the decision half (step 48), the five blocks of the transaction (steps 49, 50, 52, 53) and the success lines (step 54). Nothing in it is new behaviour; what is new is that the behaviour is reachable. Python's **top-level** `templedb commit`, which `cli/__init__.py` registers separately from `project commit` and gives none of the nine metadata options — so the flag surfaces agree **7 of 7 with no allow-list entry**, and the metadata is `impact_level` banded from the change count and nothing else. Exact slug, which is upstream's here too: `commit()` calls `get_by_slug` and fuzzy-matches nowhere. **Two deliberate divergences, one of them a correction to step 54.** stdout is the commit hash and nothing else, where upstream prints three labelled lines — and *nothing else is on stdout either*: upstream `print`s six things there, the change report among them, so step 54's promise that command substitution would yield the id was false the moment the command existed. All six move to stderr; stdout is one line on success and empty on every refusal. And a moved branch head exits 4 where upstream's trigger cannot refuse, which is `vcs commit-staged`'s divergence inherited. See *Porting order* step 59, which is where this command's whole argument lives — it has no section of its own above, deliberately, because six entries there already carry its blocks. **A multi-line `-m` is refused as of 2026-12-04**, which is upstream's structural rule since 2026-11-11 and was this port's last gap in `resolve_message` bar `collapsed_expansion`; the contract could not see it, so the oracle for it compares the refusal *text*. See *The refusal the contract could not see*
+| `templedb-rs commit <proj> <dir>` plus `-m`/`-F` and upstream's five guard flags | **the eleventh write**, 2026-12-02, and the one this port had finished in six pieces before it had a surface: the scan (step 42), the decision half (step 48), the five blocks of the transaction (steps 49, 50, 52, 53) and the success lines (step 54). Nothing in it is new behaviour; what is new is that the behaviour is reachable. Python's **top-level** `templedb commit`, which `cli/__init__.py` registers separately from `project commit` and gives none of the nine metadata options — so the flag surfaces agree **7 of 7 with no allow-list entry**, and the metadata is `impact_level` banded from the change count and nothing else. Exact slug, which is upstream's here too: `commit()` calls `get_by_slug` and fuzzy-matches nowhere. **Two deliberate divergences, one of them a correction to step 54.** stdout is the commit hash and nothing else, where upstream prints three labelled lines — and *nothing else is on stdout either*: upstream `print`s six things there, the change report among them, so step 54's promise that command substitution would yield the id was false the moment the command existed. All six move to stderr; stdout is one line on success and empty on every refusal. And a moved branch head exits 4 where upstream's trigger cannot refuse, which is `vcs commit-staged`'s divergence inherited. See *Porting order* step 59, which is where this command's whole argument lives — it has no section of its own above, deliberately, because six entries there already carry its blocks. **A multi-line `-m` is refused as of 2026-12-04**, which is upstream's structural rule since 2026-11-11, **and since 2026-12-27 so is a one-line `-m` the shell deleted part of** (step 93), which was the last gap in `resolve_message`; the contract could not see it, so the oracle for it compares the refusal *text*. See *The refusal the contract could not see*
 
 **Ten database writes and one tree write.**
 `templedb commit <slug> <dir>` was the long one: its **commit row** and
@@ -120,22 +120,23 @@ is in *Known gaps*. The scoring function itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-838 tests run by `cargo test`, and since 2026-11-17 every number in
+844 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 735 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
+hand: 739 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
 formatting the SQL layer cannot see, 6 in `tests/sweep_coverage.rs`,
 which checks the parity sweep still covers every command this binary
-has — see *Checking the checker* — 11 in `tests/gate_counts.rs`,
+has — see *Checking the checker* — 12 in `tests/gate_counts.rs`,
 which checks these counts, its own included, and since step 83 the one
 count here that is not a count of tests, 5 in
 `tests/schema_subset.rs`, which pin the parser that the sixth test in
 that file — the one needing the live database — reads this port's
 hand-written schemas with, 1 in `tests/staged_parity.rs`, which
 asks whether that target's seventeen generated-database cases still
-have seventeen distinct scratch roots, 2 in
+have seventeen distinct scratch roots, 3 in
 `tests/message_parity.rs`, which ask the same question of its
-fourteen and whether the multi-line `-m` refusal still reaches *both*
-commit commands through the one function they share, 3 in
+fourteen and whether the multi-line `-m` refusal and the one-line one
+still reach *both* commit commands through the one function they
+share, 3 in
 `tests/status_parity.rs`, which ask it of that target's fifteen status
 cases, of its fourteen header cases and of its twelve render cases —
 three tables, three guards, and only the first carries a count, for the
@@ -311,13 +312,13 @@ is the check the *Known gaps* entry on generated schemas asked for.
 It found three dead columns in two of those schemas the day it
 landed, and `just schema-check` is what runs it — see *The schemas
 nothing was checking*.
-7 more are `#[ignore]`d because they need the installed `templedb`
+9 more are `#[ignore]`d because they need the installed `templedb`
 **binary** rather than its library, which is a reason no other
 `#[ignore]` here has. Two are step 60's `vcs diff --staged` oracle,
 which runs the two shipping executables over the same generated SQLite
 file and byte-diffs their stdout; `just staged-oracle` is what runs
-them, and see *Following upstream's staged-content fix*. Three are
-step 61's `-m`/`-F` oracle, which needs no database at all — the
+them, and see *Following upstream's staged-content fix*. Five are
+the `-m`/`-F` oracle of steps 61 and 93, which needs no database at all — the
 message is resolved before anything opens — and which was the first
 place in this tree to compare a refusal's **text** rather than only
 stdout and the status, because on that path stdout and the status
@@ -561,10 +562,8 @@ exports, so that they diff against the same `scanner.py` the sweep's
 `templedb` runs. Step 39 added the other half of that: `tree_parity`
 also takes its **interpreter** from the launcher rather than from
 `PATH`, because they are not the same interpreter and `pathlib`
-disagrees with itself between them — and `status_parity`,
-`roster_parity` and `checkout_parity` take both from there for the same
-reason, named in
-their own module docs rather than inherited silently. `roster_parity`
+disagrees with itself between them. Since step 91 all seven do, and
+`gate_counts.rs` holds that none goes back. `roster_parity`
 does it where nothing in its answer could depend on which interpreter
 ran, and says so: being right by accident is how the next thing added
 there is wrong by accident.
@@ -2413,6 +2412,11 @@ below rather than here.
 
 Differences that are not deliberate and are not yet closed.
 
+- **Closed 2026-12-27 by step 92** — *`nix flake check` is red, and
+  stops before its oracles.* Two unit tests assumed things a Nix build
+  sandbox does not provide; the flake is green and `just check` runs it.
+  See step 92 in *Porting order*.
+
 - **`search content`'s `idf` distinguishes nothing between terms.**
   Opened 2026-12-21 by step 80, as the thing that step's fix made
   explicit rather than as something it broke. `search_content` retrieves
@@ -2998,44 +3002,10 @@ Differences that are not deliberate and are not yet closed.
   because the failure mode is a later tidy-up reaching for
   `char::is_numeric` and inventing a third behaviour.
 
-- **One of `resolve_message`'s refusals is not ported:
-  `collapsed_expansion`.** Named 2026-12-02 by step 59 as two
-  refusals, both already absent and neither written down, which was the
-  half of that entry that was a defect by this file's own rule. The
-  multi-line `-m` refusal is the one step 61 closed on 2026-12-04;
-  `resolve_commit_message` already reproduced the either-or, the `-F -`
-  stdin read, `rstrip('\n')` and the empty-file refusal.
-
-  What is left is the **one-line** case, which the newline rule cannot
-  reach: a `-m` whose backtick span the shell already replaced with
-  nothing. Upstream recovers the evidence rather than giving up on it —
-  a backtick that *survived* into argv was never substituted, so only
-  the vanished ones are the bug, and the shell that vanished them is
-  this process's parent, which holds its whole `-c` string in
-  `/proc/<ppid>/cmdline` **unexpanded**. `shlex` re-reads that string
-  without substituting, and the test is equality: if deleting every
-  expansion from the original yields exactly what argv holds, every one
-  of them produced nothing. What is refused is *loss*, not expansion,
-  which is why it needs no opt-out flag.
-
-  It needs `shlex`, the expansion regex, a recursive descent into
-  wrapped command lines (`bash -c "… eval 'templedb … -m \"…\"' …"`,
-  which upstream measured at 38 tokens and 0 candidates before it
-  recursed) and the `/proc` read, so it is its own item rather than a
-  tail of the newline rule. Shared between `vcs commit-staged` and
-  `commit`, as upstream shares it, so the gap is in both;
-  `cli/commit_message.py`'s own header calls
-  `templedb commit <slug> <dir>` "the more dangerous of the two" and
-  records that it was the last to get `-F`.
-
-  **Live exposure is zero and it is zero for an informative reason.**
-  Counted over `vcs_commits` on 2026-12-04: of 2,088 messages, 606
-  contain a backtick and **every one of the 606 is multi-line** —
-  single-line messages holding a backtick number **0 of 634**. So on
-  this database every message with a backtick in it already arrived
-  through `-F`, which is both why the unported detector has nothing to
-  catch and why the newline rule step 61 did port is an exact cover of
-  the backtick population rather than a proxy for it.
+- **Closed 2026-12-27 by step 93** — *One of `resolve_message`'s
+  refusals is not ported: `collapsed_expansion`.* Every refusal in that
+  function is ported now. Upstream's detector has misses of its own,
+  which this port reproduces; step 93 in *Porting order* lists them.
 
 - **A working-state refresh of a member over the inline threshold is
   refused rather than reproduced, because `ContentStore.store_content`
@@ -3447,25 +3417,10 @@ Differences that are not deliberate and are not yet closed.
   oracle **asserts** the divergence rather than skipping the case, so
   if CPython ever stopped accepting it the test fails and this entry
   comes down with it.
-- **Three of the four CPython oracles spawn `python3`, which is not the
-  interpreter the reference binary runs.** Found by step 39 and fixed
-  for one of the four. The installed `templedb` launcher `exec`s
-  CPython **3.13.15**; the dev shell's `python3` is **3.14.7**; and the
-  standard library is not the same between them — 3.14 rewrote
-  `pathlib.PurePath.suffix` and `.stem`, which is what made this
-  visible. `tree_parity.rs` now reads its interpreter out of the
-  wrapper script the way it already read `PYTHONPATH`;
-  `difflib_parity.rs`, `clock_parity.rs` and `classify_parity.rs` do
-  not.
-
-  The exposure is not hypothetical for at least one of them:
-  `difflib_parity` diffs against `difflib.SequenceMatcher`, which is
-  pure standard library and is exactly the kind of module a release
-  can change. Not fixed here because each of the three needs its own
-  re-run under the corrected interpreter to confirm it did not move,
-  and a change that makes three oracles compare against something
-  else is not a change to make blind at the end of a step about
-  something else. The fix is one line each.
+- **Closed 2026-12-26 by step 91** — *Three of the four CPython oracles
+  spawn `python3`, which is not the interpreter the reference binary
+  runs.* No answer moved. Its last sentence, "the fix is one line each",
+  was wrong for two of the three; see step 91 in *Porting order*.
 - **The tree fence detects churn and does not prevent it.** Six rows
   read a directory and run between two digests of it; a row whose tree
   moved through all three attempts is reported as `churned` and counted
@@ -4862,7 +4817,7 @@ materialise could write over a running server's state.
 ```bash
 just check-all         # the whole gate, Postgres included. Point CI here.
 just check             # the SQLite+Python half: tests, oracles, parity sweep
-nix flake check        # the hermetic half only
+just check-hermetic    # the hermetic half only: nix flake check on a copy
 ```
 
 `just check-all` is what to run before publishing, and it exists
@@ -4870,7 +4825,8 @@ because `just check` was being read as the whole gate and never was.
 `check` is six things in order — `cargo fmt --all --check`,
 `cargo clippy --all-targets -D warnings`, `cargo test --workspace`,
 `just schema-check`, the binary-and-interpreter oracles, and
-`scripts/parity-sweep.sh python` — and it skips the cross-backend
+`scripts/parity-sweep.sh python`, with `just check-hermetic` after the
+unit tests since step 92 — and it skips the cross-backend
 sweep, the gate oracle and the write tests, which are the *only*
 verification the write path has. `check-all` adds those three, and
 `backend-test` beside them, cheapest-first so a failure arrives early.
@@ -5103,7 +5059,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (838), the three self-checks included | yes | yes |
+| unit tests (844), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -5150,7 +5106,9 @@ launcher. `tree_parity.rs` also reads 254 live trees under
 `~/.config/templedb`, which a sandbox has even less of, and since step
 39 it reads the launcher for its *interpreter* too — so it needs the
 wrapper script and not merely the package. The
-other two need only the standard library. So the `checkPhase` names its
+other two need only the standard library, and an interpreter that
+`flake.nix` names in `TEMPLEDB_ORACLE_PYTHON` because there is no
+launcher to read one from. So the `checkPhase` names its
 two targets one at a time rather than running a bare `--ignored` over
 the workspace, which would have picked the others up the day they
 existed and failed the flake with something that reads like a broken
@@ -5239,6 +5197,9 @@ crates/templedb-db/    data layer, one module per command family
                        search files — one query over the view, and the
                        ORDER BY Python does not have
   textsearch.rs        matching, BM25, snippets; no SQL, no backend
+  collapsed.rs         what the shell deleted from a one-line `-m`, read
+                       back out of the parent's command line; CPython's
+                       `shlex.split`. No SQL, no backend
   classify.rs          importer.scanner's 180-entry path classifier and
                        its six-entry skip list, in order — the first
                        module here whose subject is a Python module
@@ -5475,10 +5436,11 @@ crates/templedb-cli/tests/
                        the only comparison here that includes the
                        refusal TEXT, because every refusal on this path
                        is exit 1 with empty stdout and so the contract
-                       cannot see the guard at all. Two of its five
-                       tests are hermetic: one asks whether the
-                       fourteen scratch roots are distinct, the other
-                       whether the guard still reaches
+                       cannot see the guard at all. A second table
+                       puts a real shell in between, for the one-line
+                       guard. Three of its tests are hermetic: whether
+                       the fourteen scratch roots are distinct, and
+                       whether each guard still reaches
                        `vcs commit-staged`.
   staged_parity.rs     `vcs diff --staged` through BOTH shipping
                        binaries over seventeen generated databases,
@@ -5513,8 +5475,9 @@ crates/templedb-cli/tests/
                        and whether the five names the cases call retired
                        are still outside the roster.
 crates/templedb-db/tests/
-  difflib_parity.rs    CPython difflib as an oracle (needs python3)
-  clock_parity.rs      SQLite julianday as an oracle (needs python3)
+  difflib_parity.rs    CPython difflib as an oracle (needs the launcher's
+                       interpreter, or TEMPLEDB_ORACLE_PYTHON)
+  clock_parity.rs      SQLite julianday as an oracle (needs the same)
   classify_parity.rs   importer.scanner as an oracle over 24,865
                        generated paths, plus a coverage check that the
                        corpus reaches every type the table can produce
@@ -14629,6 +14592,7 @@ step's blocked-reason outliving the blockage — four times now. So:
     port of it would need a shell between the test and the binary.
     That is a real cost and a real argument for taking `vcs status`
     instead, which is still the larger half and still unported.
+    (Step 93 ports `collapsed_expansion`, with that shell in between.)
 
 62. **Done in part, written 2026-12-04, landed 2026-12-08** —
     `VCSService.get_status`'s **four lists** and the `vcs status --all`
@@ -25246,6 +25210,296 @@ step's blocked-reason outliving the blockage — four times now. So:
     *Layout*, *The resolver the hardcoded paths were standing in for* and
     `Purpose`'s own doc comment.
 
+91. **Done, 2026-12-26** — **the interpreter the reference
+    runs**. `difflib_parity`, `clock_parity` and `classify_parity` now
+    drive the interpreter the installed `templedb` launcher `exec`s, as
+    the other four oracle targets already did. It closes *Three of the
+    four CPython oracles spawn `python3`*, open since step 39.
+
+    ### The gap entry was wrong about the fix
+
+    It said "one line each". That holds for `classify_parity`, which
+    already read the launcher for its `PYTHONPATH`. The other two also
+    run inside `nix flake check`, whose sandbox has no `templedb` and so
+    no launcher, and the one-line fix would have broken the hermetic
+    half of the gate.
+
+    So those two take `TEMPLEDB_ORACLE_PYTHON` where there is no
+    launcher, and `flake.nix` sets it to `python313`, which its nixpkgs
+    has at the launcher's own 3.13.15. The launcher wins when both
+    exist. With neither the test panics, because falling back to
+    `python3` would restore the defect in the one form nobody would see.
+
+    ### And `clock_parity` was wrong about itself
+
+    Its header said it compared against the system SQLite, 3.53.3, and
+    that this was "the pairing that matters" because Python links it.
+    The dev shell's Python does. The reference's links **3.51.2**, so the
+    target's one claim about library versions named a library the
+    reference never loads. The sandbox still differs here: its 3.13.15
+    links 3.53.3, so only `just oracle` asks about 3.51.2.
+
+    ### No answer moved
+
+    One seeded corpus through both interpreters, one run each,
+    2026-12-26, comparing a digest of every answer:
+
+    ```text
+    question                                 inputs   3.13.15 vs 3.14.7
+    julianday difference, repr of the float  300,000  identical
+    strptime, near-miss timestamps           200,000  identical
+    unified_diff and context_diff              4,000  identical
+    ```
+
+    So no earlier verdict was wrong; each was unproven. `difflib.py` does
+    differ between the two, in `Differ`, `HtmlDiff`, `IS_LINE_JUNK` and
+    an argument type check, and in nothing this port reproduces.
+
+    ### The arrangements, driven
+
+    Shim launchers, with a `python3` first on `PATH` that exits 97
+    wherever the table says poisoned:
+
+    ```text
+    arrangement                             difflib  clock  classify
+    shim launcher, python3 poisoned         ok       ok     runs the shim
+    no launcher, variable set, poisoned     ok       ok     RED
+    launcher, and a variable that exits 97  ok       ok     runs the shim
+    no launcher, no variable                RED      RED    RED
+    ```
+
+    `classify_parity` needs the package as well as an interpreter, so its
+    REDs are right. "Runs the shim" is not "ok" for the reason below.
+
+    A green run cannot show which interpreter it used, which is how this
+    lasted. `gate_counts.rs` therefore gains a test that no file under
+    `crates/` spawns `python3` by name. Putting one such line back in
+    `clock_parity.rs` turns it red.
+
+    ### It waited on the reference
+
+    The run that wrote this step committed nothing, because the gate was
+    red before its first edit. Upstream's scanner gained a `.webmanifest`
+    rule on 2026-12-26 and this port followed the same day, but the
+    installed `templedb` had not been rebuilt, so the reference was the
+    side that was behind:
+
+    ```text
+    stage             that installed package        same, upstream's scanner.py
+    tree_parity       4 arms red, 1 not finished    41 of 41
+    sweep             2 unexpected                  0 unexpected
+    classify_parity   1 of 3 red                    3 of 3
+    everything else   green                         green
+    ```
+
+    The left column is the tree before the step and the right one the
+    step's code, against a copy of the package with that one file
+    replaced. The right column was a prediction and not a gate.
+
+    Later the same day the installed package had been rebuilt, its
+    `scanner.py` identical to upstream's database copy. A second run
+    repeated the interpreter comparison above under another seed and a
+    smaller corpus, again with identical digests, and then ran every
+    stage of `just check` against that package: all green, the sweep at
+    0 unexpected. The stages ran side by side in three lanes rather than
+    through the recipe. No code changed between the two runs.
+
+    ### The sandbox half was driven separately
+
+    `nix flake check` was red for a reason of its own, which step 92
+    closed, and stopped before the oracles. So the flake's derivation was
+    built with its `checkPhase` cut down to the two oracle lines: six of
+    six pass on 3.13.15, with no `python3` on that `PATH` at all.
+
+    ### What is not done
+
+    **`reference_python` and `reference_runtime` are copied per
+    target**, for the reason `roster_parity.rs` gives: a module two
+    oracles share is one they can break together.
+
+    **Nothing ties the sandbox's `python313` to the launcher.** When the
+    launcher moves to 3.14 the flake has to be moved by hand.
+
+92. **Done, 2026-12-27** — **the half of the gate nobody ran**.
+    `nix flake check` is green, and `just check` and `just check-all`
+    now run it. It closes the gap step 91 filed. No shipped code
+    changed: the edits are two unit tests and one recipe.
+
+    ### Both failures were the test's premise, not the port
+
+    Probed from inside a build on this machine, with the unmodified
+    tests run in the same sandbox as the control:
+
+    ```text
+    question                        host          sandbox
+    os.access('/nix/store', W_OK)   False         True
+    os.access('/nix', W_OK)         False         False
+    /nix, owner write bit           set           set
+    chmod 1444 on an owned file     ok            ok
+    chmod 2444, 4444, 4644, 6755    ok            EPERM
+    ```
+
+    **The first** needs a directory whose owner bit is set and which
+    this uid cannot write, and used `/nix/store`. A Nix builder runs in
+    the group that has to write the store, so inside a build the premise
+    is false. It uses `/nix` now, where it holds in both places.
+
+    **The second** was filed undiagnosed. It is Nix's `filter-syscalls`,
+    which refuses any `chmod` naming setuid or setgid, so the test
+    panicked building its own fixture and never reached
+    `ensure_writable`. What it pins is that the mask is `0o777`, and the
+    sticky bit pins that as well and is not filtered. Sticky is now
+    required everywhere. The setuid case still runs wherever the `chmod`
+    is allowed and tolerates only that `EPERM`.
+
+    ### The repaired tests still catch what they are for
+
+    Each mutant run once on the host and once in the sandbox:
+
+    ```text
+    mutant                                    host     sandbox
+    none                                      green    green
+    directory branch asks access(2)           RED      RED
+    ensure_writable masks with 0o7777         RED      RED
+    ensure_writable masks with 0o1777         RED      RED
+    ensure_writable masks with 0o4777         RED      green
+    ```
+
+    The last row is the coverage the sandbox cannot give: a mask that
+    keeps setuid and drops sticky. `just test` has it.
+
+    ### Why no one had been told
+
+    `check-hermetic` existed and nothing called it, which is the reason
+    this went red unnoticed. It is a dependency of both gate recipes
+    now, straight after `test`. The first run of a changed tree took
+    4 min 6 s, once, sharing four cores with another gate run; an
+    unchanged tree is answered from the store in 5.5 s. `README.md` is
+    part of the source, so editing prose counts as a change.
+
+    **The recipe also stopped copying `target/` into the store.** An
+    edit workspace is not a git repository, so nix takes `.` as a
+    `path:` flake and copies all of it before evaluating: a toy flake
+    with a 30 MB file under `target/` produced a 29 MB store path. The
+    `src` filter in `flake.nix` runs after that copy. This workspace's
+    `target/` is 6.8 GB, so the recipe stages the sources without it
+    first. A bare `nix flake check` typed in a workspace still pays.
+
+    ### What is not done
+
+    **Nothing holds `check-hermetic` in the two recipes.** Removing it
+    from both would leave every test green, because `gate_counts.rs` asks
+    which recipes run the `#[ignore]`d targets and this one runs its two
+    through the flake.
+
+93. **Done, 2026-12-27** — **the one-line message the shell ate**.
+    `collapsed_expansion` is ported, so `commit` and `vcs commit-staged`
+    refuse a one-line `-m` whose `` `span` `` or `$VAR` the shell replaced
+    with nothing. It was the last unported part of `resolve_message`,
+    open since step 59. `crates/templedb-db/src/collapsed.rs` holds it.
+
+    ### What it does
+
+    The shell that ate the word is this process's parent and still has
+    its `-c` string, unexpanded, in `/proc/<ppid>/cmdline`. The string is
+    split with `shlex`'s rules and searched for `-m` arguments, going up
+    to three levels into wrapped command lines. If deleting every
+    expansion from one of them gives exactly the message that arrived,
+    every expansion produced nothing and the message is refused. An
+    expansion that produced text breaks the equality and goes through.
+
+    `shlex.split` is reproduced rather than approximated, because its
+    differences from a shell decide answers: `;` and `)` are ordinary
+    characters to it. No crate was added.
+
+    ### What upstream's detector misses
+
+    Measured on 2026-12-27 by giving each line to `bash -c` from a parent
+    that is not a shell. In every one the word is gone, and `T` is
+    `templedb commit <slug> <dir>`:
+
+    ```text
+    line                                    refused   why not
+    T -m "fix `true` now" && true           yes
+    T -m "fix `true` now" ; exit $?         yes
+    eval 'T -m "fix `true` now"' ; true     yes
+    T -m "fix `true` now"                   no        bash execs it
+    cd / && T -m "fix `true` now"           no        bash execs it
+    T -m "fix `true` now"; exit $?          no        shlex reads `now;`
+    (T -m "fix `true` now"); true           no        shlex reads `now);`
+    T -m"fix `true` now" && true            no        no `-m` token
+    T --message="fix `true` now" && true    no        no `--message` token
+    T -m "fix `true` now" && true # it's    no        shlex cannot read it
+    ```
+
+    **The plainest invocation is one of the misses.** Bash does not fork
+    for the last command of a `-c` string, it `exec`s it, so the shell is
+    no longer the parent and `/proc/<ppid>` names whoever started it.
+    Upstream's comment says the detector covers "an agent or script
+    invoking through `bash -c`"; it covers one whose command is followed
+    by another, or is wrapped in a shell that is still there.
+
+    This is reported and not fixed. The port gives the same answer on
+    every line, because refusing a commit upstream accepts would be a
+    divergence. A miss is only ever silence: none of these shapes refuses
+    a good message.
+
+    ### How it is checked
+
+    Step 61 recorded why its harness could not see this: the parent of a
+    case there is a test binary and not a shell. `message_parity.rs`
+    gains three tests:
+
+    - **24 shell lines through both binaries**, each under a real
+      `bash -c`. Exit code, stdout and refusal text agree, and 10 of the
+      24 refuse. Whether a line is refused is written in the table and
+      asserted of both sides, so a bash that stopped `exec`ing would fail
+      here instead of leaving two sides agreeing.
+    - **20,000 generated lines through CPython's own functions**, both
+      `shlex.split` and `collapsed_expansion`. All agree. The reference
+      finds a loss in 668 of them and cannot read 1,224.
+    - one hermetic test that both commit commands reach the guard.
+
+    The shell table and the generated corpus found no disagreement on
+    their first run, so the mutants are the evidence that they could.
+    One build, each mutant switched on by an environment variable:
+
+    ```text
+    mutant                                 unit   lines of 20,000   shells of 24
+    none                                   ok     0                 0
+    `;` ends a word                        RED    5,220             2
+    `\x` in double quotes loses the `\`    RED    2,169             0
+    `''` is not an argument                RED    7                 0
+    no descent into wrappers               RED    391               2
+    descends two levels                    RED    118               0
+    descends four levels                   RED    133               0
+    a clean sibling does not vouch         RED    5                 0
+    any expansion counts as a loss         RED    5,209             5
+    any parent counts as a shell           RED    0                 0
+    the guard runs before the newline one  ok     0                 1
+    the guard is not called                ok     0                 10
+    an escaped span is not unescaped       RED    1                 0
+    ```
+
+    The last row was green everywhere at first. The unescaping decides an
+    answer only when one command's escaped argument vouches for another
+    on the same line, and nothing generated one. That line is now in the
+    unit test and is the corpus's first.
+
+    ### Live exposure
+
+    Still zero. Of 2,537 commit messages, 746 are one line, and none of
+    those holds an expansion or the doubled or trailing space a vanished
+    word leaves. It guards against the next one.
+
+    ### What is not done
+
+    **`message_is_internal` is still absent**, for step 61's reason: only
+    `publish` sets it, and `publish` is not ported.
+
+    **Invalid UTF-8 in the parent's command line is not compared.** Both
+    sides replace it, and nothing here checks that they replace it alike.
+
 ### The verdict that had no caller
 
 `classify_edit_tree` answers one question — may this edit workspace be
@@ -27617,7 +27871,8 @@ distant edits to exercise hunk grouping. Plus constructed cases with
 repeated blocks, where two alignments are equally long and the tie-break
 decides the answer, and this repo's own source files with lines dropped,
 blocks moved and the whole file reversed. All agree byte for byte with
-difflib on CPython 3.14.7.
+difflib on CPython 3.13.15, the interpreter the reference runs, and did
+on 3.14.7 until step 91.
 
 Every case runs through **both** renderers — the oracle takes the
 difflib function name as an argument — because `unified_diff` and
@@ -28118,7 +28373,7 @@ So on this database the newline rule is not a proxy for "quotes a
 command name" — it is an **exact cover** of it. All 606 backtick-
 bearing messages are multi-line and would be refused on `-m`; not one
 of the 634 single-line messages holds a backtick. That is also why the
-unported half of this guard, `collapsed_expansion`, has nothing live to
+other half of this guard, `collapsed_expansion` (step 93), has nothing live to
 catch: every message with a backtick in it already came from `-F`.
 
 1,454 of the 2,088 messages are multi-line, 421 of them since

@@ -4394,14 +4394,13 @@ fn edit_author() -> Option<String> {
 /// And the stripping is on the **`-F` branch only**, which matters more
 /// than it looks — see the multi-line guard below.
 ///
-/// # What is still not ported
+/// # The one-line case
 ///
-/// `collapsed_expansion`, which catches the *one-line* case this guard
-/// cannot reach: a `-m` whose backtick span the shell already replaced
-/// with nothing. It recovers the evidence from the parent shell's
-/// unexpanded `-c` string in `/proc/<ppid>/cmdline` and needs `shlex`,
-/// a regex and a recursive descent into wrapped command lines, so it is
-/// its own item rather than a tail of this one. *Known gaps* carries it.
+/// The multi-line guard cannot see a one-line `-m` whose backtick span
+/// the shell already replaced with nothing.
+/// [`collapsed_expansion`](templedb_db::collapsed_expansion) can, from
+/// the parent shell's own command line, and it runs after the newline
+/// test as upstream's does.
 fn resolve_commit_message(inline: Option<&str>, path: Option<&str>) -> Result<String> {
     match (inline, path) {
         (Some(_), Some(_)) => anyhow::bail!("pass either -m or -F, not both."),
@@ -4514,6 +4513,33 @@ fn resolve_commit_message(inline: Option<&str>, path: Option<&str>) -> Result<St
                      \x20   … -F /tmp/msg.txt\n\
                      \n\
                      Use -m for a one-line subject."
+                );
+            }
+            // A one-line message the shell deleted part of. Upstream's
+            // `message_is_internal` exemption covers this guard too and
+            // is absent here for the reason given above.
+            let raw_command = templedb_db::raw_shell_command();
+            if let Some(original) = templedb_db::collapsed_expansion(inline, raw_command.as_deref())
+            {
+                anyhow::bail!(
+                    "the shell deleted part of this message before it got here.\n\
+                     \n\
+                     \x20 you wrote:  -m \"{original}\"\n\
+                     \x20 I received: \"{inline}\"\n\
+                     \n\
+                     Every backtick span in a double-quoted shell string is run as a \
+                     command and replaced by its output — which for a quoted identifier \
+                     is nothing at all, plus a \"command not found\" on stderr that \
+                     scrolls past. The commit would have succeeded with the word \
+                     missing.\n\
+                     \n\
+                     Single-quote the message, escape the backticks, or pass a file:\n\
+                     \n\
+                     \x20   … -m '{original}'\n\
+                     \x20   … -F /tmp/msg.txt\n\
+                     \n\
+                     A deliberate substitution that produces text is not refused — only \
+                     one that produced nothing."
                 );
             }
             Ok(inline.to_string())

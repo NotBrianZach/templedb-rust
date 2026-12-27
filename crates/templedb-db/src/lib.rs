@@ -66,6 +66,7 @@ mod backend;
 mod checkouts;
 mod classify;
 mod clock;
+mod collapsed;
 mod commit;
 mod conflict;
 mod conn;
@@ -151,6 +152,7 @@ pub use clock::{
     julian_day, julian_day_ms, sqlite_datetime, strptime_utc_seconds, timestamp_of_ms, Age, Clock,
     Freshness, NOW_ENV,
 };
+pub use collapsed::{collapsed_expansion, raw_shell_command, shlex_split};
 pub use commit::{
     advance_branch_head, branch_head, commit_hash, commit_staged, CommitOptions, CommitOutcome,
 };

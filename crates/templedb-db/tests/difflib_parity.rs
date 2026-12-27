@@ -4,7 +4,7 @@
 //!
 //! # Why this is a separate test and `#[ignore]`d
 //!
-//! It shells out to `python3`. `cargo test` must pass on a machine
+//! It shells out to CPython. `cargo test` must pass on a machine
 //! without a Python interpreter, so this does not run by default:
 //!
 //! ```bash
@@ -44,6 +44,46 @@ use std::process::{Command, Stdio};
 /// [`ALPHABET`], which contains neither, so they cannot collide.
 const CASE: &str = "===CASE===";
 const SEP: &str = "===SEP===";
+
+/// The interpreter the installed `templedb` launcher `exec`s, or
+/// `$TEMPLEDB_ORACLE_PYTHON` where there is no launcher to read.
+///
+/// Not `python3` from `PATH`: the launcher runs CPython 3.13.15 and the
+/// dev shell's `python3` is 3.14.7, so `PATH` answers for a standard
+/// library, and a linked SQLite, that the reference does not use.
+///
+/// The variable is for `nix flake check`, whose sandbox has no
+/// `templedb`; flake.nix sets it. The launcher wins when both exist, so
+/// an exported variable cannot move `just oracle` off the reference.
+/// With neither, this panics: falling back to `python3` would pass
+/// against the wrong interpreter and say nothing.
+fn reference_python() -> String {
+    let which = Command::new("sh")
+        .arg("-c")
+        .arg("command -v templedb")
+        .output()
+        .expect("sh must be available");
+    if !which.status.success() {
+        return std::env::var("TEMPLEDB_ORACLE_PYTHON").unwrap_or_else(|_| {
+            panic!(
+                "no `templedb` on PATH to read the reference interpreter from, and \
+                 TEMPLEDB_ORACLE_PYTHON does not name one"
+            )
+        });
+    }
+    let launcher = String::from_utf8(which.stdout).unwrap().trim().to_string();
+    let script = std::fs::read_to_string(&launcher)
+        .unwrap_or_else(|e| panic!("cannot read the templedb launcher at {launcher}: {e}"));
+    script
+        .lines()
+        .find_map(|line| line.strip_prefix("exec \"")?.split_once('"'))
+        .map(|(path, _)| path.to_string())
+        .unwrap_or_else(|| {
+            panic!(
+                "no `exec \"<interpreter>\"` line in {launcher}; the wrapper's shape has changed"
+            )
+        })
+}
 
 /// The oracle. Mirrors templedb's call exactly: `splitlines()` without
 /// keepends, `lineterm=''`, `n=3`, and difflib's defaults for `isjunk`
@@ -196,21 +236,23 @@ fn oracle(cases: &[(String, String)], render: &str) -> Vec<Vec<String>> {
         input.push_str(b);
     }
 
-    let mut child = Command::new("python3")
+    let mut child = Command::new(reference_python())
         .arg("-c")
         .arg(ORACLE)
         .arg(render)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("python3 should be on PATH; this test is #[ignore]d for that reason");
+        .expect("the reference interpreter must start");
     child
         .stdin
         .take()
         .expect("stdin was piped")
         .write_all(input.as_bytes())
-        .expect("writing cases to python3");
-    let out = child.wait_with_output().expect("python3 should exit");
+        .expect("writing cases to the reference interpreter");
+    let out = child
+        .wait_with_output()
+        .expect("the reference interpreter should exit");
     assert!(out.status.success(), "the oracle failed: {:?}", out.status);
 
     let text = String::from_utf8(out.stdout).expect("difflib output is utf-8");

@@ -34,8 +34,8 @@
 //!
 //! So [`reference_runtime`] reads both the interpreter and the
 //! `PYTHONPATH` out of the wrapper script, which is the same technique
-//! applied to one more field. The three other CPython oracles in this
-//! crate still spawn `python3`; see the README's *Known gaps*.
+//! applied to one more field. Every other CPython oracle in this crate
+//! does the same since step 91.
 //!
 //! # What is being checked, and what cannot be
 //!
@@ -332,9 +332,7 @@ struct PyTree {
 ///
 /// `scanner.py` is pure Python and imports cleanly under either, which
 /// is why the mismatch was invisible until a step depended on a
-/// standard-library behaviour that moved between them. The three other
-/// oracles in this crate still use `python3`; see the README's
-/// *Known gaps*.
+/// standard-library behaviour that moved between them.
 fn reference_runtime() -> (String, String) {
     let which = Command::new("sh")
         .arg("-c")

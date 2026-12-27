@@ -26,7 +26,7 @@
 //!
 //! # Why it is `#[ignore]`d
 //!
-//! It shells out to `python3`, and `cargo test` must pass on a machine
+//! It shells out to CPython, and `cargo test` must pass on a machine
 //! without an interpreter. Same treatment as `difflib_parity.rs`:
 //!
 //! ```bash
@@ -35,20 +35,59 @@
 //!
 //! `just check` and `nix flake check` both run the ignored set.
 //!
-//! One thing deliberately *not* delegated: the oracle reads
-//! `julianday` out of the Python process's own `sqlite3` module, which
-//! is the system SQLite (3.53.3 here) rather than the one this crate
-//! bundles (3.50.2). That is the pairing that matters — the question
-//! is whether the port agrees with *Python*, and Python is linked
-//! against the system library. A disagreement traceable to the version
-//! gap would be a real finding rather than a flaw in the harness, and
-//! it is the only place in the tree where the two versions are
-//! compared at all.
+//! The SQLite on the reference side is the one the *reference's*
+//! interpreter links, because the interpreter is read out of the
+//! `templedb` launcher: 3.51.2 on 2026-12-26, against the 3.50.2 this
+//! crate bundles. Until step 91 this ran `PATH`'s `python3` and named
+//! its 3.53.3 as "the pairing that matters", which it was not: the
+//! installed `templedb` never loads that library. A disagreement
+//! traceable to the version gap would be a real finding, and this is
+//! the only place in the tree where the two versions are compared.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 use templedb_db::Clock;
+
+/// The interpreter the installed `templedb` launcher `exec`s, or
+/// `$TEMPLEDB_ORACLE_PYTHON` where there is no launcher to read.
+///
+/// Not `python3` from `PATH`: the launcher runs CPython 3.13.15 and the
+/// dev shell's `python3` is 3.14.7, so `PATH` answers for a standard
+/// library, and a linked SQLite, that the reference does not use.
+///
+/// The variable is for `nix flake check`, whose sandbox has no
+/// `templedb`; flake.nix sets it. The launcher wins when both exist, so
+/// an exported variable cannot move `just oracle` off the reference.
+/// With neither, this panics: falling back to `python3` would pass
+/// against the wrong interpreter and say nothing.
+fn reference_python() -> String {
+    let which = Command::new("sh")
+        .arg("-c")
+        .arg("command -v templedb")
+        .output()
+        .expect("sh must be available");
+    if !which.status.success() {
+        return std::env::var("TEMPLEDB_ORACLE_PYTHON").unwrap_or_else(|_| {
+            panic!(
+                "no `templedb` on PATH to read the reference interpreter from, and \
+                 TEMPLEDB_ORACLE_PYTHON does not name one"
+            )
+        });
+    }
+    let launcher = String::from_utf8(which.stdout).unwrap().trim().to_string();
+    let script = std::fs::read_to_string(&launcher)
+        .unwrap_or_else(|e| panic!("cannot read the templedb launcher at {launcher}: {e}"));
+    script
+        .lines()
+        .find_map(|line| line.strip_prefix("exec \"")?.split_once('"'))
+        .map(|(path, _)| path.to_string())
+        .unwrap_or_else(|| {
+            panic!(
+                "no `exec \"<interpreter>\"` line in {launcher}; the wrapper's shape has changed"
+            )
+        })
+}
 
 /// The oracle. `_age_hint`'s arithmetic, transcribed from
 /// `src/cli/commands/summary.py`, over `julianday` from the same
@@ -170,13 +209,13 @@ fn age_strings_match_cpython_driving_sqlite() {
         input.push_str(&format!("{now}\t{then}\t{threshold}\n"));
     }
 
-    let mut child = Command::new("python3")
+    let mut child = Command::new(reference_python())
         .arg("-c")
         .arg(ORACLE)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("python3 must be on PATH for this test");
+        .expect("the reference interpreter must start");
     child
         .stdin
         .take()
@@ -270,7 +309,7 @@ fn julianday_agrees_on_every_format_sqlite_accepts() {
     ];
 
     let input = FORMATS.join("\n");
-    let mut child = Command::new("python3")
+    let mut child = Command::new(reference_python())
         .arg("-c")
         .arg(
             r#"
@@ -284,7 +323,7 @@ for line in sys.stdin.read().split("\n"):
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("python3 must be on PATH for this test");
+        .expect("the reference interpreter must start");
     child
         .stdin
         .take()
@@ -418,7 +457,7 @@ fn strptime_agrees_on_every_format_cpython_accepts() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    let mut child = Command::new("python3")
+    let mut child = Command::new(reference_python())
         .arg("-c")
         .arg(
             r#"
@@ -436,7 +475,7 @@ for line in sys.stdin.read().split("\n"):
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("python3 must be on PATH for this test");
+        .expect("the reference interpreter must start");
     child
         .stdin
         .take()

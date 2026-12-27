@@ -230,9 +230,9 @@ const SUBSTRATES: &[(&str, templedb_db::Substrate)] = &[
 /// exactly one — the quietest way for this check to stop working.
 ///
 /// Seven since step 61, which is the same shape again at two rather
-/// than one: `tests/message_parity.rs` holds three `#[ignore]`d
-/// comparisons and two hermetic tests, and both of the hermetic ones
-/// run in the default pass.
+/// than one: `tests/message_parity.rs` holds `#[ignore]`d comparisons
+/// and more than one hermetic test, and the hermetic ones all run in
+/// the default pass.
 ///
 /// Eight since step 62, and `tests/status_parity.rs` is the fourth in a
 /// row to arrive this way — an oracle target whose case-name check is
@@ -331,9 +331,9 @@ const CLAIMS: &[Claim] = &[
         of: Of::RunIn(&["staged_parity"]),
     },
     // Step 61. `RunIn` for the two entries above's reason, and it is
-    // the first breakdown entry worth more than one: this target's two
-    // hermetic tests both run by default, so an `AllIn` here would
-    // claim five against a part that is two.
+    // the first breakdown entry worth more than one: this target's
+    // hermetic tests all run by default, so an `AllIn` here would
+    // claim its comparisons as well.
     Claim {
         anchor: BREAKDOWN[6],
         side: Side::Before,
@@ -1166,6 +1166,42 @@ fn every_ignored_test_target_is_run_by_a_gate_recipe() {
          recipe passing `--ignored` is the only thing that ever runs it. Add one \
          and depend on it from `check` or `check-all`, or the test is prose.\n\
          Recipes that do run `--ignored` targets: {run:?}"
+    );
+}
+
+/// No test spawns whatever `python3` is on `PATH`.
+///
+/// The oracles have to run the interpreter the installed `templedb`
+/// launcher `exec`s, and getting that wrong is silent: step 91 found
+/// three targets on the dev shell's 3.14.7 where the reference runs
+/// 3.13.15, green the whole time. So the source is checked, because no
+/// test result can be.
+///
+/// The needle is assembled so that this file does not contain it.
+#[test]
+fn no_oracle_takes_its_interpreter_from_path() {
+    let needle = format!("Command::new({}python", '"');
+    let mut files = Vec::new();
+    walk(&Path::new(ROOT).join("crates"), &mut files);
+    let oracles = files
+        .iter()
+        .filter(|f| read(f).contains("strip_prefix(\"exec \\\"\")"))
+        .count();
+    assert!(
+        oracles > 1,
+        "no oracle reads its interpreter out of the launcher, so this is \
+         looking at the wrong tree or the oracles have changed shape"
+    );
+    let offenders: Vec<String> = files
+        .iter()
+        .filter(|f| read(f).contains(&needle))
+        .map(|f| f.display().to_string())
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "these spawn `python3` from PATH, which is not the interpreter the \
+         reference runs: {offenders:?}. Read it out of the `templedb` launcher, \
+         as `reference_runtime` and `reference_python` do."
     );
 }
 

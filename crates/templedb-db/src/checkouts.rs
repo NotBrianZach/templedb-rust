@@ -2182,18 +2182,20 @@ mod tests {
     /// for all of them. The distinguishing input has to be a directory
     /// owned by somebody else, which a test cannot create.
     ///
-    /// `/nix/store` is one, and on this machine it is the sharpest
-    /// available: mode `41775`, owned by root, on a read-only mount. So
-    /// `S_IWUSR` is set, `os.access` is false, and upstream answers
-    /// **True** — measured under CPython 2026-12-13. A platform without
+    /// `/nix` is one: mode `40755` and owned by root, so `S_IWUSR` is
+    /// set and `os.access` is false. This asserted on `/nix/store`
+    /// until 2026-12-27, which is as good outside a build and wrong
+    /// inside one: the store has to be writable by the group a Nix
+    /// builder runs as, so in the sandbox `os.access` answers True and
+    /// the premise is gone. `/nix` holds it in both. A platform without
     /// it fails this test by name rather than skipping, which is the
     /// call [`the_owner_bit_alone_would_be_wrong_about_a_file_this_uid_cannot_write`]
     /// already made one branch over.
     #[test]
     fn a_directory_this_uid_cannot_write_is_still_writable_if_the_owner_bit_is_set() {
         use std::os::unix::fs::PermissionsExt as _;
-        let p = "/nix/store";
-        let meta = std::fs::metadata(p).expect("/nix/store must exist to measure this");
+        let p = "/nix";
+        let meta = std::fs::metadata(p).expect("/nix must exist to measure this");
         assert!(meta.is_dir(), "the premise: {p} is a directory");
         assert_ne!(
             meta.permissions().mode() & 0o200,
@@ -2202,7 +2204,7 @@ mod tests {
         );
         assert!(
             !access_w_ok(p),
-            "the premise: this uid cannot write it — a root-owned read-only mount"
+            "the premise: this uid cannot write {p}, which root owns"
         );
         assert!(
             is_writable(p),

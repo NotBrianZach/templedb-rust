@@ -2289,7 +2289,15 @@ mod tests {
     }
 
     /// `_ensure_writable` unlocks the file when it is there and the
-    /// **parent** when it is not, and it drops setuid doing so.
+    /// **parent** when it is not, and it drops the bits above `0o777`
+    /// doing so.
+    ///
+    /// The sticky bit carries that last claim and setuid only repeats
+    /// it. Nix's build sandbox filters syscalls and answers `EPERM` to
+    /// any `chmod` naming setuid or setgid, by the file's owner
+    /// included, so there the fixture cannot be built; it lets sticky
+    /// through. An owner's `chmod u+s` is refused nowhere else this
+    /// runs, so `EPERM` is the only error tolerated here.
     #[test]
     fn ensure_writable_unlocks_a_file_or_its_parent() {
         let tmp = Tmp::new("unlock");
@@ -2305,19 +2313,31 @@ mod tests {
         ensure_writable(&dir.join("new.txt"));
         assert_eq!(mode_of(&dir), 0o755);
 
-        // `mode = st_mode & 0o777` means the chmod it builds has no
-        // setuid in it, so unlocking a setuid file clears the bit.
+        // `mode = st_mode & 0o777` means the chmod it builds has none of
+        // the three high bits in it, so unlocking a file clears them.
+        let sticky = tmp.file("sticky.txt", b"x");
+        set_mode(&sticky, 0o1444);
+        ensure_writable(&sticky);
+        assert_eq!(mode_of(&sticky), 0o644);
+
         let suid = tmp.file("suid.txt", b"x");
-        set_mode(&suid, 0o4444);
-        ensure_writable(&suid);
-        assert_eq!(mode_of(&suid), 0o644);
+        match fs::set_permissions(&suid, fs::Permissions::from_mode(0o4444)) {
+            Ok(()) => {
+                ensure_writable(&suid);
+                assert_eq!(mode_of(&suid), 0o644);
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                eprintln!("setuid case not run: chmod u+s is filtered here");
+            }
+            Err(e) => panic!("chmod 4444 on a file this test owns: {e}"),
+        }
 
         // Already writable: untouched, including the bits that would
         // have been dropped.
         let keep = tmp.file("keep.txt", b"x");
-        set_mode(&keep, 0o4644);
+        set_mode(&keep, 0o1644);
         ensure_writable(&keep);
-        assert_eq!(mode_of(&keep), 0o4644);
+        assert_eq!(mode_of(&keep), 0o1644);
     }
 
     /// The exec pass mirrors the read bits rather than setting `0o111`,

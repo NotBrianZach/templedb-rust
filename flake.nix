@@ -43,9 +43,13 @@
           inherit src;
           cargoLock.lockFile = ./Cargo.lock;
 
-          # The difflib oracle shells out to python3. It is the reason
-          # this is a `nativeCheckInput` and not a build input.
-          nativeCheckInputs = [ pkgs.python3 ];
+          # The interpreter `difflib_parity` and `clock_parity` drive. They
+          # read it out of the `templedb` launcher where there is one, and
+          # this sandbox has none. `python313` and not `python3`, which is
+          # 3.14 here: the launcher execs 3.13, and an oracle has to run
+          # the reference's standard library. Move it when the launcher
+          # moves; nothing in the sandbox can notice.
+          TEMPLEDB_ORACLE_PYTHON = "${pkgs.python313}/bin/python3";
 
           # Formatting first, because it is the cheapest check in the
           # project and needs no build at all — and because nothing ran
@@ -168,14 +172,9 @@
             # crate needs to know where it came from.
             postgresql
 
-            # The reference oracle, not a build input either. The
-            # implementation this port is diffed against is written in
-            # Python, and `crates/templedb-db/tests/difflib_parity.rs`
-            # drives `difflib` directly to check the SequenceMatcher
-            # port against the real thing. Plain `python3` with no
-            # packages: difflib is in the standard library, and the
-            # version matters less than having one at all — difflib's
-            # algorithm has been stable for many releases.
+            # For one-off measurements by hand. No oracle uses it since
+            # step 91: they run the interpreter the installed `templedb`
+            # launcher execs, which is not this one.
             python3
 
             git

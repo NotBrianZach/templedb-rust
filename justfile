@@ -156,8 +156,7 @@ schema-check:
 # `src/difflib.rs` by relative path.
 
 # The CPython oracles: difflib, the clock, the path classifier and the
-# tree scanner (needs python3; the last two also need
-# `templedb` on PATH).
+# tree scanner (needs `templedb` on PATH).
 #
 # The last two are what makes this recipe differ from the flake's
 # `checkPhase`. Both import out of the installed `templedb` package --
@@ -167,12 +166,13 @@ schema-check:
 # So they run here, where `just sweep` already requires `templedb` on
 # PATH, and not there. See the comment in flake.nix.
 #
-# `tree_parity` also reads its *interpreter* out of that launcher
-# rather than taking `python3` from PATH, because step 39 measured that
-# they are not the same program: the launcher execs 3.13.15, the dev
-# shell has 3.14.7, and `pathlib.PurePath.suffix` was rewritten between
-# them. The other three still use `python3`; see the README's
-# *Known gaps*.
+# All four read their *interpreter* out of that launcher rather than
+# taking `python3` from PATH, because step 39 measured that they are not
+# the same program: the launcher execs 3.13.15, the dev shell has
+# 3.14.7, and `pathlib.PurePath.suffix` was rewritten between them.
+# `tree_parity` has done so since that step and the other three since
+# step 91. Where there is no launcher, `difflib_parity` and
+# `clock_parity` take TEMPLEDB_ORACLE_PYTHON, which flake.nix sets.
 #
 # `tree_parity` is the one oracle run `--release`, which is a
 # measurement rather than a preference: it sha256s 1.6 GB across 254
@@ -512,11 +512,26 @@ drift PROJECT='templedb-rust' DIR='.': build
     ./target/release/templedb-rs drift {{PROJECT}} {{DIR}}
 
 # Everything that needs SQLite and Python but not Postgres.
-check: fmt-check lint test schema-check roster-oracle message-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
+check: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
+
+# `nix flake check` over a copy of the sources, never over `.`. An edit
+# workspace is not a git repository, so nix reads it as a `path:` flake
+# and copies the whole directory into the store before evaluating
+# anything, `target/` included; the filter on `src` in flake.nix runs
+# too late to prevent it.
+#
+# In `check` and `check-all` since 2026-12-27. Until then no recipe
+# reached it, and it went red without anything saying so. An unchanged
+# tree is answered from the store.
 
 # Only the half `nix flake check` can run without a live database.
 check-hermetic:
-    nix flake check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src=$(mktemp -d)
+    trap 'rm -rf "$src"' EXIT
+    tar --exclude=./target --exclude=./.git -cf - . | tar -xf - -C "$src"
+    nix flake check --print-build-logs "path:$src"
 
 # The whole gate, Postgres included. This is the one to point CI at.
 #
@@ -565,7 +580,7 @@ check-hermetic:
 # question is already answered here, by the step that can fix it.
 # Keep `pg-check` for the question it is actually for: "is the mirror
 # I am about to read by hand still a copy?"
-check-all: fmt-check lint test schema-check roster-oracle message-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle oracle sweep sweep-pg-fresh backend-test write-test
+check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle oracle sweep sweep-pg-fresh backend-test write-test
 
 # --- Postgres ---------------------------------------------------------
 #

@@ -221,6 +221,13 @@ const EXEMPT: &[(&str, usize, &str)] = &[
          `pub(crate)` reason as the five above. It has one test and one \
          root, so nothing in the target can collide with it",
     ),
+    (
+        "templedb-cli/tests/set_parity.rs",
+        1,
+        "the `file set --if-match` oracle, for `search_parity.rs`'s \
+         reason: one test and one root, with a numbered directory under \
+         it for each run",
+    ),
 ];
 
 /// Every scratch root in the tree comes through the registry.

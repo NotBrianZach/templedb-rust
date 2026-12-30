@@ -505,9 +505,10 @@ enum FileCmd {
     /// **Partial.** Python's `file set` carries seven guards; this
     /// carries six — `--if-match`, the un-delete, the mojibake check,
     /// `--verify`, the `edit_intents` record and the auto-stage.
-    /// Absent: the `--if-match` three-way rebase and its `--no-rebase`
-    /// switch. The opt-in exists because none of that is visible from
-    /// a command line. See the README's *The first write*.
+    /// Absent: the `--if-match` three-way rebase, so `--no-rebase` is
+    /// what happens with or without it. The opt-in exists because none
+    /// of that is visible from a command line. See the README's *The
+    /// first write*.
     ///
     /// Takes an exact slug, not a fuzzy name — the one place this port
     /// is deliberately stricter than Python, because a mis-resolved
@@ -527,6 +528,14 @@ enum FileCmd {
         /// content being written was derived from a copy read earlier.
         #[arg(long = "if-match", value_name = "HASH")]
         if_match: Option<String>,
+        /// With --if-match, refuse (exit 2) on any base mismatch
+        /// instead of three-way merging onto what landed.
+        ///
+        /// Accepted, and what it selects is what happens either way,
+        /// for the reason `intent apply`'s is: it asks for a refusal
+        /// and this port always refuses.
+        #[arg(long = "no-rebase")]
+        no_rebase: bool,
         /// After the write, confirm `is_current` holds what was
         /// written. Exits 2 on mismatch.
         ///
@@ -1630,6 +1639,7 @@ fn run() -> Result<i32> {
                 path,
                 content,
                 if_match,
+                no_rebase,
                 verify,
                 allow_mojibake,
                 skip_intent,
@@ -1638,6 +1648,10 @@ fn run() -> Result<i32> {
                 commit,
                 commit_msg,
             } => {
+                // Nothing to switch: `check_if_match` refuses a stale
+                // base unconditionally. `tests/set_parity.rs` holds the
+                // flag to that.
+                let _ = no_rebase;
                 // Read the content before opening anything, so a
                 // refusal on stdin does not leave a connection or a
                 // transaction waiting on it.

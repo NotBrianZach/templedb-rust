@@ -118,9 +118,9 @@ itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-846 tests run by `cargo test`, and since 2026-11-17 every number in
+847 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 741 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
+hand: 742 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
 formatting the SQL layer cannot see, 6 in `tests/sweep_coverage.rs`,
 which checks the parity sweep still covers every command this binary
 has — see *Checking the checker* — 12 in `tests/gate_counts.rs`,
@@ -638,17 +638,17 @@ So the declared set is reported as the two sets rather than as the
 number four, and the same two-test arrangement is load-bearing for the
 same reason: deleting `escape_like` moves both arms together and only
 the own-rule test catches it, 3 runs of 3. See step 82.
-2 more are `#[ignore]`d because they need both at once, which is a
+3 more are `#[ignore]`d because they need both at once, which is a
 fifth distinct reason rather than a third target under either of the
-two above: they are step 66's conflict-gate oracle, and the pair is
-not a convenience. The port's `commit` **binary cannot read SQLite at
+two above: they are step 66's conflict-gate oracle and step 96's `file
+set --if-match` one, which `just set-oracle` runs, and the pair is not
+a convenience. The port's `commit` **binary cannot read SQLite at
 all** — `commit_tree` resolves `TEMPLEDB_WRITE_URL` and connects
 before it resolves the workspace path — so the reference side is a
 generated SQLite file and the port's side is a generated project in
 the scratch Postgres, one declaration rendered into two engines and
-checked to be one. `just gate-oracle` runs them, and it is in
-`check-all` rather than `check` for that reason and no other; see
-step 66 below.
+checked to be one. `just gate-oracle` runs step 66's; both recipes are
+in `check-all` rather than `check` for that reason and no other.
 
 **Four of this README's test counts in a row were wrong**, which is why
 the gate counts them now rather than the prose claiming them. This
@@ -3614,20 +3614,15 @@ Differences that are not deliberate and are not yet closed.
   flag stage rather than an instance of the first three: the surfaces
   agree exactly — `--no-rebase` on both sides — while the flag means
   different things. Named in `parity-sweep.sh` beside the others.
-- **`intent apply` accepts `--no-rebase` and `file set` does not, and
-  the two decisions used different rules.** Python has the flag on both
-  commands with one meaning. `file set`'s is absent and allow-listed
-  under the `--no-fts` rule: a flag switching off behaviour the port
-  does not have would be accepted and ignored. `intent apply`'s is
-  accepted under the opposite reading: it promises a refusal this port
-  delivers on every input, and the stricter implementation erroring on
-  the flag that asks for strictness is worse.
+- **`file set --if-match` differs from Python on three inputs.** Found
+  2026-12-29 by `tests/set_parity.rs`, which pins both answers. They
+  must close before the SQLite write is turned on (PLAN.md 2.1).
 
-  Both are defensible and they are not the same argument, so one of the
-  two commands is wrong — and by the sharper reading it is `file set`,
-  which should accept the flag and leave the allow-list. Not done in
-  step 33, on the grounds step 30 used for `search content -p`:
-  changing a shipped command's flag surface is a step of its own.
+  | input | Python | this port |
+  |---|---|---|
+  | a soft-deleted file and the hash it holds | exit 2, nothing written | writes, exit 0 |
+  | an empty `--if-match` | taken as absent, writes | exit 2 |
+  | empty content and the current hash | exit 1, nothing written | writes, exit 0 |
 - **`file rm` refuses without a session and Python creates one.** The
   divergence `file set --stage` and `vcs commit-staged` already carry,
   with no softer half available: `file set` without a session still
@@ -3830,9 +3825,9 @@ Differences that are not deliberate and are not yet closed.
   membership rule rather than merely a slower one. Neither is
   reproduced. `std::process::Command` has no timeout, so one means a
   watchdog thread per invocation — and
-  `_split_git_deletion_debris` makes up to three per candidate, 5,146
-  candidates over the live corpus, so it is a thread per candidate and
-  not a thread per call site.
+  `_split_git_deletion_debris` makes up to three for each candidate
+  git once deleted, so it is a thread per candidate and not a thread
+  per call site.
 
   The consequence is stated rather than hidden: a `git` that hangs
   hangs the classification or the scan here, where upstream gives up
@@ -4956,7 +4951,7 @@ Every target holding such tests is reached:
 four by `oracle` — `difflib_parity`, `clock_parity`, `classify_parity`
 and `tree_parity` — and one each by `schema-check`, `roster-oracle`,
 `message-oracle`, `search-oracle`, `staged-oracle`, `doctor-oracle`,
-`checkout-oracle`, `status-oracle`, `gate-oracle`, `write-test` and
+`checkout-oracle`, `status-oracle`, `gate-oracle`, `set-oracle`, `write-test` and
 `backend-test`. **This said "Six
 targets … four by `oracle`, one by `write-test`, one by
 `schema-check`" until 2026-12-16**, which was right when step 51 wrote
@@ -4985,8 +4980,8 @@ sessions, the intent record, the session pin, the auto-stage and
 finally `--commit` closed `vcs log`'s default view, its `--session`
 flag, and `file set`'s `--skip-intent`, `--session`, `-s`, `--stage`,
 `--commit`, `-m` and `--commit-msg`. The one entry that arrived from
-the other direction is `--no-rebase`, which Python grew and this stage
-reported. It went to 15 on 2026-11-17, and the new entry was a *row*
+the other direction was `--no-rebase`, which Python grew and this stage
+reported; it left with step 96. It went to 15 on 2026-11-17, and the new entry was a *row*
 rather than a flag: `search files get_`, the LIKE-metacharacter
 divergence. `search files` itself added no flag exemption at all, which
 was the point of giving it no `--limit`.
@@ -5056,7 +5051,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (846), the three self-checks included | yes | yes |
+| unit tests (847), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -25691,6 +25686,33 @@ step's blocked-reason outliving the blockage — four times now. So:
     **`import-history` itself is not ported**, so nothing in this port
     writes an `archived` row.
 
+96. **Done, 2026-12-29** — **`file set` accepts `--no-rebase`**.
+
+    The flag asks for a stale `--if-match` to be refused. This port
+    always refuses, so a script that passes it no longer fails on an
+    unknown argument.
+
+    Measured by the new `just set-oracle`: 16 cases, with and without
+    the flag, through both binaries, comparing exit code, stored content
+    and intents recorded. With the flag 13 agree; the other three are in
+    *Known gaps*. Without it one more differs: Python merges.
+
+97. **Done, 2026-12-30** — **the check that stopped finishing**.
+
+    `just check` had grown past what a run could wait for. The workspace
+    diff test did not finish in 36 minutes, for two reasons:
+
+    - Both implementations ran git up to three times per untracked file.
+      One `git log` of every deletion now answers for nearly all of them.
+      On a tree with 4,285 such files Python went from 67 s to 2.2 s.
+    - Its corpus held `edit-workspaces/bza`, the parent of every bza
+      session's tree, with 34,184 files. This test and the conflict one
+      now skip a directory that encloses other checkouts.
+
+    The test takes 151 s: 196 pairs, all agreeing. That same directory
+    had also outgrown the 32,766 parameters one SQLite statement takes,
+    and the port failed where Python did not. It now asks in batches.
+
 ### The verdict that had no caller
 
 `classify_edit_tree` answers one question — may this edit workspace be
@@ -26456,7 +26478,7 @@ this very section exists to argue against.
 | ``N more are `#[ignore]`d because they need a Postgres`` | `write_parity.rs` + `backend_parity.rs` |
 | ``N more is `#[ignore]`d because it needs the live database`` | `schema_subset.rs` |
 | ``N more are `#[ignore]`d because they need the installed `templedb` `` | `staged_parity.rs` + `message_parity.rs` + `doctor_parity.rs` |
-| ``N more are `#[ignore]`d because they need both at once`` | `gate_parity.rs` |
+| ``N more are `#[ignore]`d because they need both at once`` | `gate_parity.rs` + `set_parity.rs` |
 | `unit tests (N)` | the total again, from the *Checks* table |
 | ``N checks the roster names`` | `doctor::CHECK_NAMES.len()` — not a test count, and not in `CLAIMS` |
 
@@ -27359,27 +27381,9 @@ table whose rows *are* the user's files — and the project's standing
 rule is that the unacceptable outcome is the silent one. This is the
 loud one.
 
-**The two `--no-rebase` flags are handled differently, and that is an
-inconsistency this port now owns.** Python has one on each command,
-with the same meaning: refuse instead of merging.
-`file set --no-rebase` is **not** accepted here and sits in the sweep's
-flag allow-list as one pair, decided under the `--no-fts` rule — a flag
-that switches off behaviour the port does not have would be accepted
-and ignored, which is worse than absent. `intent apply --no-rebase`
-**is** accepted, decided here under a rule that cuts the other way: a
-caller passing it is asking for the behaviour this port already has on
-every input, and the stricter implementation erroring on the flag that
-requests strictness is the worse of the two outcomes.
-
-Both arguments are defensible and they are not the same argument, which
-means one of the two commands is wrong. The `--no-fts` rule is about a
-flag that *promises* something undeliverable; `--no-rebase` promises a
-refusal, and this port refuses. By that reading `file set` should
-accept it too and leave the allow-list — and that is not done here, on
-the grounds step 30 used for `search content -p`: changing an
-already-shipped command's flag surface is a step of its own, not a
-side-effect of a step about something else. It is in *Known gaps*
-rather than smoothed over.
+**Both commands accept `--no-rebase`,** `file set` since step 96. It
+asks for a refusal, and this port refuses every stale base with or
+without it.
 
 What the sweep can see of any of this is nothing, and that is the
 **fourth blind spot** in its flag stage, added with this step: it
@@ -28832,7 +28836,7 @@ that document happened:
 
 | absent | what it was for |
 |---|---|
-| the `--if-match` three-way rebase, and `--no-rebase` with it | Python merges a stale base onto what landed instead of refusing, and only a genuine overlap exits 2. **Refused rather than missing**, decided 2026-11-18: the `ThreeWayMerge` it uses is not a three-way merge, and agrees with `git merge-file --diff3` on 3 of 11 measured cases. `--if-match` in this port is the strict compare-and-swap Python's `--no-rebase` selects. See *The rebase this port refuses to do* |
+| the `--if-match` three-way rebase | Python merges a stale base onto what landed instead of refusing, and only a genuine overlap exits 2. **Refused rather than missing**, decided 2026-11-18: the `ThreeWayMerge` it uses is not a three-way merge, and agrees with `git merge-file --diff3` on 3 of 11 measured cases. `--if-match` in this port is the strict compare-and-swap Python's `--no-rebase` selects, so that flag is accepted and has nothing to switch. See *The rebase this port refuses to do* |
 
 **The table used to have two more rows and both closed on
 2026-10-29.** `--commit` / `-m` / `--commit-msg` is ported, in one

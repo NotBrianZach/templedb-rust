@@ -24,7 +24,7 @@
 //!
 //! | absent | what it protects against |
 //! |---|---|
-//! | the `--if-match` three-way rebase, and `--no-rebase` with it | Python merges a stale base onto what landed rather than refusing, and the engine it merges with is not a three-way merge — measured 2026-11-18, it agrees with `git merge-file --diff3` on 3 of 11 cases. Refused rather than missing. See *The rebase this port refuses to do* in the README |
+//! | the `--if-match` three-way rebase | Python merges a stale base onto what landed rather than refusing, and the engine it merges with is not a three-way merge — measured 2026-11-18, it agrees with `git merge-file --diff3` on 3 of 11 cases. Refused rather than missing, so `--no-rebase` is accepted and has nothing to switch. See *The rebase this port refuses to do* in the README |
 //! | `deploy_stage_runs` | chain observability; outside the subset |
 //!
 //! Six guards *are* here: `--if-match` optimistic concurrency, the

@@ -781,6 +781,9 @@ fn nested_checkouts(store: &dyn Store, root: &Path) -> Result<(BTreeSet<PathBuf>
     Ok((paths, strings.into_iter().collect()))
 }
 
+/// Untracked paths asked about in one statement.
+const MAX_PATHS_PER_QUERY: usize = 30_000;
+
 /// `_split_deletion_debris(project_id, root, untracked)` — returns
 /// `(still_work, debris)`.
 ///
@@ -892,44 +895,49 @@ pub fn split_deletion_debris(
         return Ok((Vec::new(), Vec::new()));
     }
 
-    // `?1` is the project so the per-path placeholders can be numbered
-    // from 2, which is `search.rs`'s convention for the same shape.
-    let marks: Vec<String> = (2..=untracked.len() + 1).map(|i| format!("?{i}")).collect();
-    let mut params: Vec<Value> = Vec::with_capacity(untracked.len() + 1);
-    params.push(Value::from(project_id));
-    params.extend(untracked.iter().map(|p| Value::from(p.as_str())));
-    let sql = format!(
-        "SELECT pf.id, pf.file_path, pf.status, (
-                  SELECT vfs.content_hash
-                    FROM vcs_file_states vfs
-                    JOIN vcs_commits vc ON vc.id = vfs.commit_id
-                   WHERE vfs.file_id = pf.id
-                     AND vfs.content_hash IS NOT NULL
-                     AND vfs.content_hash <> ''
-                     AND vfs.content_hash <> 'DELETED'
-                   ORDER BY vc.commit_timestamp DESC,
-                            vfs.commit_id DESC LIMIT 1
-                ) AS last_hash
-           FROM project_files pf
-          WHERE pf.project_id = ?1 AND pf.status IN ('deleted', 'archived')
-            AND pf.file_path IN ({})",
-        marks.join(", ")
-    );
-    let rows = store
-        .query(&sql, &params)
-        .context("looking up the content a deleted path last held")?;
     // `file_path` to `(id, is it 'deleted' outright, last_hash)`.
     let mut last_held: BTreeMap<String, (i64, bool, Option<String>)> = BTreeMap::new();
-    for r in &rows {
-        last_held.insert(
-            r.get_string(1).context("project_files.file_path")?,
-            (
-                r.get_i64(0).context("project_files.id")?,
-                r.get_string(2).context("project_files.status")? == "deleted",
-                r.get_opt_string(3)
-                    .context("vcs_file_states.content_hash")?,
-            ),
+    // In batches, because the SQLite this port bundles takes 32,766
+    // parameters in one statement and a tree can hold more paths. The
+    // Python one is built with a higher limit and asks once.
+    for chunk in untracked.chunks(MAX_PATHS_PER_QUERY) {
+        // `?1` is the project so the per-path placeholders can be numbered
+        // from 2, which is `search.rs`'s convention for the same shape.
+        let marks: Vec<String> = (2..=chunk.len() + 1).map(|i| format!("?{i}")).collect();
+        let mut params: Vec<Value> = Vec::with_capacity(chunk.len() + 1);
+        params.push(Value::from(project_id));
+        params.extend(chunk.iter().map(|p| Value::from(p.as_str())));
+        let sql = format!(
+            "SELECT pf.id, pf.file_path, pf.status, (
+                      SELECT vfs.content_hash
+                        FROM vcs_file_states vfs
+                        JOIN vcs_commits vc ON vc.id = vfs.commit_id
+                       WHERE vfs.file_id = pf.id
+                         AND vfs.content_hash IS NOT NULL
+                         AND vfs.content_hash <> ''
+                         AND vfs.content_hash <> 'DELETED'
+                       ORDER BY vc.commit_timestamp DESC,
+                                vfs.commit_id DESC LIMIT 1
+                    ) AS last_hash
+               FROM project_files pf
+              WHERE pf.project_id = ?1 AND pf.status IN ('deleted', 'archived')
+                AND pf.file_path IN ({})",
+            marks.join(", ")
         );
+        let rows = store
+            .query(&sql, &params)
+            .context("looking up the content a deleted path last held")?;
+        for r in &rows {
+            last_held.insert(
+                r.get_string(1).context("project_files.file_path")?,
+                (
+                    r.get_i64(0).context("project_files.id")?,
+                    r.get_string(2).context("project_files.status")? == "deleted",
+                    r.get_opt_string(3)
+                        .context("vcs_file_states.content_hash")?,
+                ),
+            );
+        }
     }
 
     let mut work: Vec<String> = Vec::new();
@@ -1051,9 +1059,9 @@ pub(crate) fn deleted_in_history(
 /// 3. the content immediately before that deletion is byte-identical to
 ///    the tree's copy, i.e. nothing was written after the delete.
 ///
-/// Anything else stays work. **Three git invocations per candidate** in
-/// the worst case and one in the common one, which is why this is the
-/// expensive half: 5,146 candidates over the 257-pair corpus.
+/// Anything else stays work. One `git log` first drops every candidate
+/// no commit deleted; up to three git invocations follow for each of the
+/// rest.
 ///
 /// # Two divergences, both in the invocation rather than the rule
 ///
@@ -1114,9 +1122,32 @@ pub fn split_git_deletion_debris(
         return Ok((candidates.to_vec(), Vec::new()));
     }
 
+    // One log for the whole pass. A path no commit ever deleted is work
+    // whether or not HEAD has it, and nearly every candidate is one.
+    // `--no-renames` because a rename reads as a deletion to the
+    // single-path log below, and this list may not leave one out.
+    let Some(log) = git_bytes(
+        &repo,
+        &[
+            "log",
+            "--diff-filter=D",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--format=",
+        ],
+    ) else {
+        return Ok((candidates.to_vec(), Vec::new()));
+    };
+    let ever_deleted: std::collections::HashSet<&[u8]> = log.split(|b| *b == 0).collect();
+
     let mut work: Vec<String> = Vec::new();
     let mut debris: Vec<String> = Vec::new();
     for rel in candidates {
+        if !ever_deleted.contains(rel.as_bytes()) {
+            work.push(rel.clone());
+            continue;
+        }
         // Present at HEAD means git still tracks it; whatever this path
         // is, it is not a deletion. `cat-file -e` prints nothing, so
         // the test upstream makes is `is not None` — success, not
@@ -1758,6 +1789,31 @@ mod tests {
         let root = scratch("nocands");
         let (work, debris) = split_deletion_debris(&store, 1, &root, &[]).unwrap();
         assert!(work.is_empty() && debris.is_empty());
+    }
+
+    /// More paths than one SQLite statement takes. The debris is last, so
+    /// it is found only if every batch is asked.
+    #[test]
+    fn more_paths_than_one_statement_holds_are_still_looked_up() {
+        let store = fixture_with_real_hashes();
+        let root = scratch("manypaths");
+        let body = b"deleted and unchanged\n";
+        let hash = hash_bytes(body);
+        store
+            .execute_batch(&format!(
+                "UPDATE project_files SET status = 'deleted' WHERE id = 3;
+                 INSERT INTO vcs_file_states
+                     (commit_id, file_id, file_path, change_type, content_hash,
+                      file_size, line_count)
+                 VALUES (11, 3, 'gone.txt', 'added', '{hash}', 22, 1);"
+            ))
+            .unwrap();
+        write(&root, "gone.txt", body);
+        let mut cands: Vec<String> = (0..40_000).map(|i| format!("new/{i}.rs")).collect();
+        cands.push("gone.txt".to_string());
+        let (work, debris) = split_deletion_debris(&store, 1, &root, &cands).unwrap();
+        assert_eq!(debris, vec!["gone.txt"]);
+        assert_eq!(work.len(), 40_000);
     }
 
     /// A project with no active canonical row cannot ask git anything,

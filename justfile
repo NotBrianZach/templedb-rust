@@ -467,6 +467,16 @@ gate-oracle:
     TEMPLEDB_WRITE_URL="{{PG_SCRATCH}}" \
         cargo test -p templedb-cli --test gate_parity -- --ignored --nocapture --test-threads=1
 
+# What `file set --if-match` does with and without `--no-rebase`, through
+# both shipping binaries. Not in `check` for `gate-oracle`'s reason: the
+# port's half writes the scratch Postgres. The reference writes a
+# generated SQLite file whose schema is copied from the live one.
+
+# `file set --if-match` against Python (needs `templedb` on PATH and a server).
+set-oracle:
+    TEMPLEDB_WRITE_URL="{{PG_SCRATCH}}" \
+        cargo test -p templedb-cli --test set_parity -- --ignored --nocapture
+
 # Every implemented invocation plus summary's panes, diffed against the Python templedb.
 sweep: build
     bash scripts/parity-sweep.sh python
@@ -589,7 +599,7 @@ check-hermetic:
 # question is already answered here, by the step that can fix it.
 # Keep `pg-check` for the question it is actually for: "is the mirror
 # I am about to read by hand still a copy?"
-check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle oracle sweep sweep-pg-fresh backend-test write-test
+check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle set-oracle oracle sweep sweep-pg-fresh backend-test write-test
 
 # --- Postgres ---------------------------------------------------------
 #

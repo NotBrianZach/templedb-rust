@@ -878,7 +878,8 @@ FLAG_COMMANDS=(
 #      branch over there -- the first case that makes the gap concrete
 #      rather than hypothetical. Nothing in this script can close it:
 #      the divergence is visible in the exit status and argued in the
-#      README, and neither is a flag name.
+#      README, and neither is a flag name. `file set` has the same flag
+#      and tests/set_parity.rs closes it for that command.
 #   5. A flag's accepted VALUES. `parse_flags` strips `{...}` and
 #      `<...>` precisely so argparse's choice lists and clap's
 #      metavars do not have to be spelled the same way, which means a
@@ -942,17 +943,10 @@ FLAGS_EXPECTED=(
     # producing a difference, so a stale entry here suppresses nothing
     # and reads as a divergence that still exists.
     #
-    # `--no-rebase` is the newest entry and it arrived from the other
-    # direction — Python grew it, and this stage is what reported it.
-    # With `--if-match`, Python no longer refuses a stale base: it
-    # three-way merges the write onto what landed and only a genuine
-    # overlap exits 2. That is a `ThreeWayMerge` engine this port does
-    # not have, so `--if-match` here is still the strict
-    # compare-and-swap Python's `--no-rebase` selects — the port's
-    # behaviour is the flag's behaviour, which is why the flag itself
-    # would have nothing to switch. See the README's *The rebase this
-    # port does not do*.
-    "file set p f|--no-rebase"
+    # `file set p f|--no-rebase` left on 2026-12-29 with step 96. Python
+    # grew the flag and this stage reported it; the port refuses every
+    # stale base, so it accepts the flag that asks for that. What the
+    # flag DOES is blind spot 4, and tests/set_parity.rs is what looks.
     # `file retype|--apply` was here from 2026-11-19 until later the
     # same day, and it LEFT rather than being argued for a second time.
     # That is what this list is for: the entry said "this entry should

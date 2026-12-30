@@ -552,7 +552,7 @@ const CLAIMS: &[Claim] = &[
     Claim {
         anchor: " more are `#[ignore]`d because they need both at once",
         side: Side::Before,
-        of: Of::IgnoredIn(&["gate_parity"]),
+        of: Of::IgnoredIn(&["gate_parity", "set_parity"]),
     },
     // --- the Checks section's split table -----------------------------
     //
@@ -1307,6 +1307,7 @@ fn the_source_walk_finds_both_crates_and_every_integration_target() {
         "roster_parity",
         "doctor_parity",
         "search_parity",
+        "set_parity",
     ] {
         let counts = by_target
             .get(expected)

@@ -44,8 +44,9 @@ while Python still writes anything would leave two databases that disagree.
 
 ## Stage 1: speed
 
-- [ ] 1.1 **Commit the finished patch** in `~/.cache/templedb-rust-pending/file-set-no-rebase.patch`
+- [x] 1.1 **Commit the finished patch** in `~/.cache/templedb-rust-pending/file-set-no-rebase.patch`
       if it applies and passes the gate in one run. Otherwise leave it and go on to 1.2.
+      Done 2026-12-29, README step 96.
 - [ ] 1.2 **The front door.** A mode of the binary, or a second small binary, that is to be
       installed as `templedb`. It answers commands on an explicit list and `exec`s Python for
       everything else, with the same arguments, environment, stdin and exit status.
@@ -72,6 +73,7 @@ Packaging is a change to the `templedb` flake, another project. A person install
 ## Stage 2: replace Python
 
 - [ ] 2.1 SQLite writes for what already writes to Postgres: `file set`, `commit`, `file rm`.
+      `file set --if-match` first has three inputs to bring into line with Python: README, *Known gaps*.
 - [ ] 2.2 `vcs session`, `edit`, `vcs add`, `vcs commit`.
 - [ ] 2.3 `publish run`, on a scratch repository with a local remote. Never a real one.
 - [ ] 2.4 `docs/COMMANDS.md`: every Python command, its use in transcripts, timers, Emacs, the

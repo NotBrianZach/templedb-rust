@@ -281,6 +281,7 @@ const BREAKDOWN: &[&str] = &[
     " in `tests/doctor_parity.rs`",
     " in `tests/backend_parity.rs`",
     " in `tests/checkout_parity.rs`",
+    " in `tests/front_door.rs`",
 ];
 
 /// Every present-tense count in README.md that is a function of this
@@ -388,6 +389,11 @@ const CLAIMS: &[Claim] = &[
         anchor: BREAKDOWN[11],
         side: Side::Before,
         of: Of::RunIn(&["checkout_parity"]),
+    },
+    Claim {
+        anchor: BREAKDOWN[12],
+        side: Side::Before,
+        of: Of::RunIn(&["front_door"]),
     },
     // Step 62 adds `status_parity` here rather than to the `installed
     // templedb` anchor below, and the distinction is the one the README
@@ -539,6 +545,7 @@ const CLAIMS: &[Claim] = &[
             "message_parity",
             "doctor_parity",
             "search_parity",
+            "front_door",
         ]),
     },
     // Step 66, and a fifth distinct `#[ignore]` reason rather than a
@@ -1308,6 +1315,7 @@ fn the_source_walk_finds_both_crates_and_every_integration_target() {
         "doctor_parity",
         "search_parity",
         "set_parity",
+        "front_door",
     ] {
         let counts = by_target
             .get(expected)

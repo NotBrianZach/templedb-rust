@@ -47,7 +47,7 @@ while Python still writes anything would leave two databases that disagree.
 - [x] 1.1 **Commit the finished patch** in `~/.cache/templedb-rust-pending/file-set-no-rebase.patch`
       if it applies and passes the gate in one run. Otherwise leave it and go on to 1.2.
       Done 2026-12-29, README step 96.
-- [ ] 1.2 **The front door.** A mode of the binary, or a second small binary, that is to be
+- [x] 1.2 **The front door.** A mode of the binary, or a second small binary, that is to be
       installed as `templedb`. It answers commands on an explicit list and `exec`s Python for
       everything else, with the same arguments, environment, stdin and exit status.
       - Match on the command *and* every flag. An unknown flag goes to Python.
@@ -57,6 +57,21 @@ while Python still writes anything would leave two databases that disagree.
         is missing, fail loudly.
       - Use `exec` and not a child process: Python reads its parent's command line.
       - Tests: arguments with spaces and newlines, stdin, exit status, signals, each opt-out.
+
+      Done 2026-12-30, README step 98: `crates/templedb-cli/src/front.rs`. The list holds
+      `file cat`. Also decided there:
+      - `SUDO_USER` set, or `TEMPLEDB_PATH` set and empty, goes to Python: it opens another database.
+      - A listed command that fails before it prints goes to Python too, so refusals are Python's.
+
+      **To install it** (a person, in the `templedb` flake): build with `TEMPLEDB_RS_PYTHON` set to
+      the full path of the Python launcher, and link `templedb` and `tdb` to `templedb-rs`.
+      Before that, two things:
+      - **Decide about `command_invocations`.** Python records every command there. What the port
+        answers is not recorded, and this port may not write to the live database. `file cat` is
+        16,499 of its 101,978 rows. No other code in the `templedb` package reads the table.
+        It also counts every caller, so 2.4 should use it, and before the counts stop.
+      - The oracles find Python's interpreter by reading `templedb` on PATH as a script. They will
+        fail, loudly, until they are pointed at the launcher.
 - [ ] 1.3 **Resolve a session by name.** `TEMPLEDB_SESSION=<name>` is set in every agent
       shell. The port ignores it with a warning, so `vcs log` shows published commits only and
       hides the caller's own. Found 2026-12-29; the README's "byte-identical" missed it. Until

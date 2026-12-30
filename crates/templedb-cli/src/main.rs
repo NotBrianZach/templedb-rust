@@ -4,7 +4,8 @@
 //! on PATH as `templedb` and is the one every script, systemd unit and
 //! agent wrapper invokes. A port that shadows it while incomplete would
 //! break callers silently, which is the opposite of what a port is for.
-//! Rename it when it can answer everything the original can, not before.
+//! Installed under that name it is the front door instead: `front.rs`
+//! answers a short list and hands the rest to Python.
 //!
 //! Subcommands mirror the Python verb/noun shape (`project list`,
 //! `file cat`) so muscle memory and documentation transfer. Output
@@ -18,6 +19,7 @@ use std::io::Write;
 use templedb_db::{Direction, ProjectLookup, SnapshotBody};
 
 mod drift_view;
+mod front;
 mod summary_view;
 mod table;
 mod where_view;
@@ -1437,9 +1439,29 @@ fn die_on_sigpipe() {
 
 fn main() {
     die_on_sigpipe();
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if !front::is_front_door(argv.first()) {
+        finish(run(Cli::parse()));
+    }
+    // `try_parse_from` cannot refuse what the list accepted unless the
+    // list is wrong about the command, and then Python answers.
+    let ours = front::ours(&argv[1..], |name| std::env::var_os(name));
+    if let Some(Ok(cli)) =
+        ours.map(|args| Cli::try_parse_from(std::iter::once("templedb".to_string()).chain(args)))
+    {
+        match run(cli) {
+            Err(e) if !e.is::<front::OutputFailed>() => {}
+            answered => finish(answered),
+        }
+    }
+    front::exec_python(&argv[1..])
+}
+
+/// Leave with the status a command's result calls for.
+fn finish(result: Result<i32>) -> ! {
     // Return an exit code rather than letting a panic print a backtrace:
     // this is a CLI, and "Error: no database at ..." is the useful output.
-    match run() {
+    match result {
         // Which status an error leaves with is the error's own
         // property, not this arm's: `templedb_db::code_of` reads it
         // back off the chain and gives 1 for everything that does not
@@ -1457,14 +1479,11 @@ fn main() {
         // from a missing database. `println!` writes through a
         // `LineWriter`, so everything printed is already flushed by the
         // time we get here.
-        Ok(code) if code != 0 => std::process::exit(code),
-        Ok(_) => {}
+        Ok(code) => std::process::exit(code),
     }
 }
 
-fn run() -> Result<i32> {
-    let cli = Cli::parse();
-
+fn run(cli: Cli) -> Result<i32> {
     // `mirror` is handled before the read store is opened, because it
     // is the one command that does not read through the backend the
     // environment selects — it always goes SQLite -> Postgres. Opening
@@ -1629,10 +1648,10 @@ fn run() -> Result<i32> {
         Command::File { command } => match command {
             FileCmd::Cat { project, path } => {
                 let slug = resolve_project(&store, &project)?;
-                // print! not println!: the stored blob keeps its own
-                // trailing newline, and adding one makes `| sha256sum`
-                // disagree with the Python `file cat` it is replacing.
-                print!("{}", templedb_db::read_file(&store, &slug, &path)?);
+                // The bytes and nothing after them: the stored blob
+                // keeps its own trailing newline, and adding one makes
+                // `| sha256sum` disagree with Python's `file cat`.
+                front::write_stdout(templedb_db::read_file(&store, &slug, &path)?.as_bytes())?;
             }
             FileCmd::Set {
                 project,

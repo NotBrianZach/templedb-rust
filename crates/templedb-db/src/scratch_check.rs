@@ -222,6 +222,13 @@ const EXEMPT: &[(&str, usize, &str)] = &[
          root, so nothing in the target can collide with it",
     ),
     (
+        "templedb-cli/tests/front_door.rs",
+        1,
+        "the front door's tests, in the other crate for the same \
+         `pub(crate)` reason. One root for the process, built once, with \
+         a directory per test under it that a second use panics on",
+    ),
+    (
         "templedb-cli/tests/set_parity.rs",
         1,
         "the `file set --if-match` oracle, for `search_parity.rs`'s \

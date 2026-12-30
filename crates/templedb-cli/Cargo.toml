@@ -16,3 +16,8 @@ libc.workspace = true
 # database holds, so the binary needs the same digest the mirror does.
 sha2.workspace = true
 templedb-db = { path = "../templedb-db" }
+
+[dev-dependencies]
+# `tests/front_door.rs` builds its database without an interpreter, so it
+# runs where there is none. Already in the lock file through templedb-db.
+rusqlite.workspace = true

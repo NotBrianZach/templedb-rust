@@ -118,10 +118,12 @@ itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-847 tests run by `cargo test`, and since 2026-11-17 every number in
+863 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 742 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
-formatting the SQL layer cannot see, 6 in `tests/sweep_coverage.rs`,
+hand: 742 in `templedb-db`'s library, 68 in `templedb-cli`'s, for the
+formatting the SQL layer cannot see, 12 in `tests/front_door.rs`,
+which put a script where Python goes and check what the front door
+hands it, 6 in `tests/sweep_coverage.rs`,
 which checks the parity sweep still covers every command this binary
 has — see *Checking the checker* — 12 in `tests/gate_counts.rs`,
 which checks these counts, its own included, and since step 83 the one
@@ -310,7 +312,7 @@ is the check the *Known gaps* entry on generated schemas asked for.
 It found three dead columns in two of those schemas the day it
 landed, and `just schema-check` is what runs it — see *The schemas
 nothing was checking*.
-10 more are `#[ignore]`d because they need the installed `templedb`
+11 more are `#[ignore]`d because they need the installed `templedb`
 **binary** rather than its library, which is a reason no other
 `#[ignore]` here has. Two are step 60's `vcs diff --staged` oracle,
 which runs the two shipping executables over the same generated SQLite
@@ -334,8 +336,10 @@ slice a *command's* output rather than compare all of it, and the
 first whose fence is the fixture's own timestamps rather than a digest
 or a retry. `just doctor-oracle` runs it; see step 74, and in
 particular the two of step 73's seven sabotages that the sweep reported
-as identical. The last is step 94's, which compares what `search -p`
-selects; `just search-oracle` runs it.
+as identical. One is step 94's, which compares what `search -p`
+selects; `just search-oracle` runs it. The last is step 98's, which
+asks each command on the front door's list of both programs; `just
+door-oracle` runs it.
 71 more are `#[ignore]`d because they need
 `python3`: 3 drive CPython's `difflib` as a reference oracle for *both*
 renderers, 3 drive CPython's `sqlite3` to pin the clock's
@@ -4950,7 +4954,7 @@ reachable from `check-all` by a recipe that passes `--ignored`.
 Every target holding such tests is reached:
 four by `oracle` — `difflib_parity`, `clock_parity`, `classify_parity`
 and `tree_parity` — and one each by `schema-check`, `roster-oracle`,
-`message-oracle`, `search-oracle`, `staged-oracle`, `doctor-oracle`,
+`message-oracle`, `search-oracle`, `door-oracle`, `staged-oracle`, `doctor-oracle`,
 `checkout-oracle`, `status-oracle`, `gate-oracle`, `set-oracle`, `write-test` and
 `backend-test`. **This said "Six
 targets … four by `oracle`, one by `write-test`, one by
@@ -5051,7 +5055,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (847), the three self-checks included | yes | yes |
+| unit tests (863), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -5417,6 +5421,9 @@ crates/templedb-cli/tests/
                        --help tree and parses the script. Also checks
                        the other direction: an exemption that has
                        outlived its command suppresses nothing.
+  front_door.rs        what the binary does when it is called `templedb`:
+                       which commands it answers, and that everything
+                       else reaches Python unchanged
   gate_counts.rs       do the numbers in README.md still describe this
                        tree? Hermetic — counts `#[test]` per target and
                        parses nineteen claims out of the prose above
@@ -25713,6 +25720,23 @@ step's blocked-reason outliving the blockage — four times now. So:
     had also outgrown the 32,766 parameters one SQLite statement takes,
     and the port failed where Python did not. It now asks in batches.
 
+98. **Done, 2026-12-30** — **the front door**.
+
+    Called as `templedb` or `tdb`, this binary answers the commands on
+    `front.rs`'s list and `exec`s the Python launcher for the rest. The
+    list holds `file cat`. `docs/PLAN.md` 1.2 has the rules and what
+    installing it needs.
+
+    Measured: all 2,709 active text files come out with their stored
+    hash, and the 165 binary ones go to Python. `just door-oracle`
+    compares 40 runs with Python, TEMPLEDB_SESSION set and unset.
+    A 428 KB file: 13 ms (30 runs), Python 973 ms (7). Handing a command
+    over costs about 1 ms (200 runs).
+
+    `file cat` into a full disk or a closed pipe now exits 1, as Python
+    does for a long file; it was a panic or a signal. For a file under
+    8 KB Python exits 120 there and this exits 1.
+
 ### The verdict that had no caller
 
 `classify_edit_tree` answers one question — may this edit workspace be
@@ -26477,7 +26501,7 @@ this very section exists to argue against.
 | ``N drive CPython's `difflib` ``, ``… `sqlite3` ``, ``… `importer.scanner` ``, ``… `FileScanner` ``, ``… `VCSService` ``, ``… `EntityCommands` `` and ``… `CheckoutRepository` `` | each oracle target |
 | ``N more are `#[ignore]`d because they need a Postgres`` | `write_parity.rs` + `backend_parity.rs` |
 | ``N more is `#[ignore]`d because it needs the live database`` | `schema_subset.rs` |
-| ``N more are `#[ignore]`d because they need the installed `templedb` `` | `staged_parity.rs` + `message_parity.rs` + `doctor_parity.rs` |
+| ``N more are `#[ignore]`d because they need the installed `templedb` `` | `staged_parity.rs` + `message_parity.rs` + `doctor_parity.rs` + `search_parity.rs` + `front_door.rs` |
 | ``N more are `#[ignore]`d because they need both at once`` | `gate_parity.rs` + `set_parity.rs` |
 | `unit tests (N)` | the total again, from the *Checks* table |
 | ``N checks the roster names`` | `doctor::CHECK_NAMES.len()` — not a test count, and not in `CLAIMS` |
@@ -30219,13 +30243,13 @@ table is `invariant_checks`, which `summary` has been reading since
 step 14, so that clause had been stale for eleven days when it was
 written.
 
-Nothing here renames the binary to `templedb`. The Python one is on PATH
+Nothing here installs the binary as `templedb`. The Python one is on PATH
 under that name and every script, systemd unit and agent wrapper invokes
-it; shadowing it while incomplete would break callers silently. Rename
-when it can answer everything the original can.
+it. Installed under that name this binary is the front door of step 98:
+it answers a short list and hands Python everything else.
 
-That sentence is the project's goal statement, and on 2026-10-31 it
-became the one this README is consistent with. For a week three other
+The goal is a port that can answer everything the original can, and on
+2026-10-31 that became the one this README is consistent with. For a week three other
 sections argued the tree-dependent half of the system was out of scope,
 which cannot be squared with "everything the original can" — the
 original's `materialize`, `commit <slug> <dir>` and `checkout-*` family

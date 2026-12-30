@@ -29,6 +29,10 @@
 # and reported separately rather than counted.
 set -uo pipefail
 
+# If `templedb` is ever the front door, make it be Python here: the port
+# compared with itself agrees about everything.
+export TEMPLEDB_NO_RUST=1
+
 MODE="${1:-python}"
 ARG="${2:-}"
 RS="${TEMPLEDB_RS:-./target/release/templedb-rs}"

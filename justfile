@@ -33,6 +33,10 @@
 # Hermetic tests, then the sweep against Python.
 default: check
 
+# Once the front door is installed as `templedb`, this is what keeps the
+# checks below comparing the port with Python and not with itself.
+export TEMPLEDB_NO_RUST := "1"
+
 # Formatting and lints, which this project claimed for twelve days and
 # did not check. `cargo fmt --all --check` left two hunks unformatted in
 # files.rs from 2026-11-05 to 2026-11-17 while four README step entries
@@ -300,6 +304,10 @@ message-oracle:
 search-oracle:
     cargo test -p templedb-cli --test search_parity -- --ignored --nocapture
 
+# Each command the front door answers, asked of it and of Python.
+door-oracle:
+    cargo test -p templedb-cli --test front_door -- --ignored --nocapture
+
 # `doctor::CHECK_NAMES` against `EntityCommands().CHECK_NAMES`. Step 73's
 # harness, and the cheapest target in this file at well under a second:
 # two interpreter starts and no database at all.
@@ -531,7 +539,7 @@ drift PROJECT='templedb-rust' DIR='.': build
     ./target/release/templedb-rs drift {{PROJECT}} {{DIR}}
 
 # Everything that needs SQLite and Python but not Postgres.
-check: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
+check: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle door-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
 
 # `nix flake check` over a copy of the sources, never over `.`. An edit
 # workspace is not a git repository, so nix reads it as a `path:` flake
@@ -599,7 +607,7 @@ check-hermetic:
 # question is already answered here, by the step that can fix it.
 # Keep `pg-check` for the question it is actually for: "is the mirror
 # I am about to read by hand still a copy?"
-check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle set-oracle oracle sweep sweep-pg-fresh backend-test write-test
+check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle door-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle set-oracle oracle sweep sweep-pg-fresh backend-test write-test
 
 # --- Postgres ---------------------------------------------------------
 #

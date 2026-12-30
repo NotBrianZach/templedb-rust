@@ -420,9 +420,11 @@ enum SearchCmd {
     /// query language and Postgres's are different languages, and the
     /// part of this command that decides the answer is in Rust so that
     /// it means the same thing on both backends.
+    ///
+    /// `--project` is an exact slug, for the reason `search files` gives.
     Content {
         pattern: String,
-        /// Limit to one project
+        /// Limit to one project (exact slug)
         #[arg(short, long)]
         project: Option<String>,
         #[arg(short, long, default_value_t = 100)]
@@ -440,10 +442,10 @@ enum SearchCmd {
     /// for nothing. When the hundred cuts the list short, this says so
     /// on stderr — stdout is Python's table, byte for byte.
     ///
-    /// `--project` is an exact slug here and fuzzy nowhere else in this
-    /// command family, because Python's `search` module is the one that
-    /// never calls the fuzzy matcher. A name that matches nothing
-    /// selects nothing and exits 0, as Python does.
+    /// `--project` is an exact slug in both searches, because Python's
+    /// `search` module is the one that never calls the fuzzy matcher. A
+    /// name that matches nothing selects nothing and exits 0, and an
+    /// empty one is no filter at all, as in Python.
     Files {
         pattern: String,
         /// Limit to one project (exact slug)
@@ -2509,15 +2511,9 @@ fn run() -> Result<i32> {
                 project,
                 limit,
             } => {
-                // The project filter resolves fuzzily too, but an
-                // unmatched name here must not silently widen the search
-                // to every project.
-                let slug = match project {
-                    Some(p) => Some(resolve_project(&store, &p)?),
-                    None => None,
-                };
+                let project = search_project(project);
                 let (hits, dropped) =
-                    templedb_db::search_content(&store, &pattern, slug.as_deref(), limit)?;
+                    templedb_db::search_content(&store, &pattern, project.as_deref(), limit)?;
                 if hits.is_empty() {
                     eprintln!("no files containing {pattern:?}");
                     return Ok(0);
@@ -2540,14 +2536,7 @@ fn run() -> Result<i32> {
                 }
             }
             SearchCmd::Files { pattern, project } => {
-                // Not `resolve_project`. Python's `search` module is the
-                // one command family that never calls the fuzzy matcher
-                // — measured, not assumed: `search files README -p
-                // templed` prints "No files found matching 'README'" and
-                // exits 0 where every `file`/`vcs`/`intent` command
-                // would have resolved it. Resolving here would turn a
-                // zero-row answer into an error, which the sweep sees as
-                // a difference in both stdout and exit status.
+                let project = search_project(project);
                 let (hits, truncated) =
                     templedb_db::search_files(&store, &pattern, project.as_deref())?;
                 if hits.is_empty() {
@@ -5014,6 +5003,17 @@ fn resolve_project(store: &dyn templedb_db::Store, pattern: &str) -> Result<Stri
             anyhow::bail!("{pattern:?} matches several projects:{listed}\nUse an exact slug")
         }
     }
+}
+
+/// `search -p` as Python's `search` module reads it, for both forms.
+///
+/// Not [`resolve_project`]: that module is the one command family that
+/// never calls the fuzzy matcher, so the value is an exact slug and one
+/// that matches nothing is an empty answer with exit 0. Its test for the
+/// flag is `if args.project`, so an empty value is no filter and searches
+/// every project. `tests/search_parity.rs` holds both to the reference.
+fn search_project(project: Option<String>) -> Option<String> {
+    project.filter(|p| !p.is_empty())
 }
 
 /// Python's `repr()` for a string, which `entity search`'s

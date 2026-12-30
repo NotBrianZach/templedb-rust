@@ -214,6 +214,13 @@ const EXEMPT: &[(&str, usize, &str)] = &[
          the way a shared Postgres project slug serialises that one. \
          `the_case_names_are_distinct` asserts the ten names are ten",
     ),
+    (
+        "templedb-cli/tests/search_parity.rs",
+        1,
+        "the `search -p` oracle, in the other crate for the same \
+         `pub(crate)` reason as the five above. It has one test and one \
+         root, so nothing in the target can collide with it",
+    ),
 ];
 
 /// Every scratch root in the tree comes through the registry.

@@ -3,6 +3,9 @@
 A Rust port of TempleDB, the project configuration and version control
 system. Binary name is `templedb-rs`. Reads SQLite or PostgreSQL.
 
+**What to work on next is in [docs/PLAN.md](docs/PLAN.md)**, agreed 2026-12-29. It replaces
+*Porting order* below, and *Reads only, deliberately* where the two disagree.
+
 ## Status: the read-only subset, plus eleven opt-in writes
 
 Restarted 2026-10-04. The previous contents of this repo described a port
@@ -21,7 +24,7 @@ Rust at all, zero commits, and a single `src/main.py` holding
 | `templedb-rs file ls <proj> [prefix] [-l] [--edit-mode]` | byte-identical |
 | `templedb-rs file where <proj> <path>` | **the first command that reads a filesystem.** Byte-identical across its 8 sweep rows — 6 that read a tree and 2 that exit 2 before the probe loop — including the colour escapes, all three exit statuses and the `os.walk` ordering of overlay hits. Both mirror roots are resolved from the `checkouts` table since 2026-11-15, replacing two hardcoded paths that were wrong in opposite directions — see *The resolver the hardcoded paths were standing in for* |
 | `templedb-rs entity stats` | byte-identical, both sections |
-| `templedb-rs search content <pat> [-p] [--limit]` | **deliberately different** — substring, not stemmed, and a different layout; Python's `-i` and `--no-fts` not ported; see below |
+| `templedb-rs search content <pat> [-p] [--limit]` | **deliberately different** — substring, not stemmed, and a different layout; Python's `-i` and `--no-fts` not ported; `-p` is an exact slug, as in Python; see below |
 | `templedb-rs search files <pat> [-p]` | byte-identical across 8 sweep rows, both column layouts, the literal word `None` and the trailing padding included. **One deliberate divergence:** `_` and `%` are literals here and LIKE wildcards in Python — `search files get_` returns ten rows upstream of which none contains `get_`. See *`search files`, and the order Python does not have* |
 | `templedb-rs entity explore <kind>/<ref>` | same edge set; **ordering differs on purpose** — see below |
 | `templedb-rs entity trace <kind>/<ref> [--depth] [--direction] [--via] [--limit]` | byte-identical, truncation advisory included |
@@ -108,21 +111,16 @@ said "every Python command does" until 2026-11-17, and porting
 `search files` is what measured it: `templedb search files README -p
 templed` prints `No files found matching 'README'` and exits 0, where
 every `file` / `vcs` / `intent` / `source` command would have resolved
-the name. So `search files -p` is an exact slug here too, and a miss
-selects nothing rather than erroring.
-
-`search content -p` is the one place this port has **not** followed
-that, and it is a pre-existing divergence this step found rather than
-introduced — it calls the resolver, so an unmatched `-p` exits non-zero
-where Python exits 0 with an empty result. It is left alone deliberately
-(changing an already-shipped command's behaviour is not this step) and
-is in *Known gaps*. The scoring function itself is reproduced
+the name. So `-p` is an exact slug in both searches here too, a miss
+selects nothing rather than erroring, and an empty value is no filter.
+`search content` has followed that since step 94. The scoring function
+itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-844 tests run by `cargo test`, and since 2026-11-17 every number in
+846 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 739 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
+hand: 741 in `templedb-db`'s library, 64 in `templedb-cli`'s, for the
 formatting the SQL layer cannot see, 6 in `tests/sweep_coverage.rs`,
 which checks the parity sweep still covers every command this binary
 has — see *Checking the checker* — 12 in `tests/gate_counts.rs`,
@@ -312,7 +310,7 @@ is the check the *Known gaps* entry on generated schemas asked for.
 It found three dead columns in two of those schemas the day it
 landed, and `just schema-check` is what runs it — see *The schemas
 nothing was checking*.
-9 more are `#[ignore]`d because they need the installed `templedb`
+10 more are `#[ignore]`d because they need the installed `templedb`
 **binary** rather than its library, which is a reason no other
 `#[ignore]` here has. Two are step 60's `vcs diff --staged` oracle,
 which runs the two shipping executables over the same generated SQLite
@@ -336,8 +334,9 @@ slice a *command's* output rather than compare all of it, and the
 first whose fence is the fixture's own timestamps rather than a digest
 or a retry. `just doctor-oracle` runs it; see step 74, and in
 particular the two of step 73's seven sabotages that the sweep reported
-as identical.
-70 more are `#[ignore]`d because they need
+as identical. The last is step 94's, which compares what `search -p`
+selects; `just search-oracle` runs it.
+71 more are `#[ignore]`d because they need
 `python3`: 3 drive CPython's `difflib` as a reference oracle for *both*
 renderers, 3 drive CPython's `sqlite3` to pin the clock's
 arithmetic against `julianday` — one of them CPython's
@@ -347,7 +346,7 @@ column goes through — 3 drive CPython's
 180-entry path classifier `file retype` is a function of, plus the
 *other* `classify_path` — the three-line checkout-role rule on
 `repositories.checkout_repository`, which shares its name and decides
-which directory a write targets — and 41 drive
+which directory a write targets — and 42 drive
 CPython's `FileScanner` over every tree TempleDB owns — four of them
 to pin the two `SKIP` sets, the tree digest's membership rule, the scan
 record it returns and the untracked rule that is the same walk's third
@@ -425,7 +424,9 @@ implementation that writes: three byte-diff the report and the rows
 CPython left, one asserts a truncated list agrees on everything
 filesystem order cannot decide, and one asserts that CPython
 **crashes**, which is the upstream bug this step found.
-All forty-one are
+One added by step 95 asks three of those modules about one generated
+history: which `archived` paths count as deletions.
+All forty-two are
 described under *Porting order* below.
 And 12 drive CPython's `VCSService` — a **sixth** Python module,
 `services.vcs_service`, and the first reached as a *service* rather
@@ -3537,18 +3538,9 @@ Differences that are not deliberate and are not yet closed.
   wording as the port's own, and it is the same call `search content`
   makes about its candidate cap. The `search files .py` sweep row is
   counted as stderr-only.
-- **`search content -p` resolves fuzzily and Python's does not.** Found
-  2026-11-17 while porting `search files`, and pre-existing rather than
-  introduced: `search.py` is the one command family that never calls
-  `fuzzy_match_project`, so `search content checkout -p templed` exits 0
-  with no results upstream and exits non-zero here. Not closed in step
-  30 on scope grounds — changing a shipped command's behaviour is a
-  different step — and invisible to the sweep today, because its only
-  `-p` row passes an exact slug. `search files` was given the faithful
-  behaviour and has a sweep row (`-p no-such-project-ever`) pinning it,
-  which is why the two now differ from each other inside one command
-  family. That is stated rather than smoothed over: the inconsistency is
-  real and it is Python's.
+- **Closed 2026-12-27 by step 94** — *`search content -p` resolves
+  fuzzily and Python's does not.* It is an exact slug now. An empty `-p`
+  was wrong in both searches, which this entry did not know.
 - **`intent create` accepts empty content and `file set` refuses it.**
   Reproduced on both counts, and the inconsistency is upstream's:
   `file set` tests `if not content` and refuses, on the grounds that an
@@ -3825,8 +3817,12 @@ Differences that are not deliberate and are not yet closed.
   fixed here: the repair is upstream's and is one line, give edit
   workspaces a `.git`, which would collapse two membership rules into
   one.
-- **No `git` invocation in this port has a timeout and both of
-  Python's do.** Found 2026-11-24 while porting
+- **No `git` invocation in this port has a timeout and most of
+  Python's do.** *Recounted 2026-12-28: upstream limits four. The two
+  below, `deleted_in_history` (15 s, then the path is live; step 95) and
+  `git config user.name` (5 s, then `unknown`). `materialize`'s calls
+  have no limit on either side.* Found
+  2026-11-24 while porting
   `_split_git_deletion_debris`, which passes `timeout=15` and turns the
   resulting `TimeoutExpired` into "this path is still work" through its
   `except SubprocessError`; `scanner._load_git_files` passes
@@ -4956,11 +4952,12 @@ the step existed for ran zero times. So
 `every_ignored_test_target_is_run_by_a_gate_recipe` now parses the
 justfile and fails if a target holding an `#[ignore]`d test is not
 reachable from `check-all` by a recipe that passes `--ignored`.
-**Thirteen** targets hold such tests and all thirteen are reached:
+Every target holding such tests is reached:
 four by `oracle` — `difflib_parity`, `clock_parity`, `classify_parity`
 and `tree_parity` — and one each by `schema-check`, `roster-oracle`,
-`message-oracle`, `staged-oracle`, `doctor-oracle`, `status-oracle`,
-`gate-oracle`, `write-test` and `backend-test`. **This said "Six
+`message-oracle`, `search-oracle`, `staged-oracle`, `doctor-oracle`,
+`checkout-oracle`, `status-oracle`, `gate-oracle`, `write-test` and
+`backend-test`. **This said "Six
 targets … four by `oracle`, one by `write-test`, one by
 `schema-check`" until 2026-12-16**, which was right when step 51 wrote
 it and went stale once per target added — seven times, silently, because
@@ -5059,7 +5056,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (844), the three self-checks included | yes | yes |
+| unit tests (846), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -5442,6 +5439,12 @@ crates/templedb-cli/tests/
                        the fourteen scratch roots are distinct, and
                        whether each guard still reaches
                        `vcs commit-staged`.
+  search_parity.rs     what `search -p` selects, through BOTH shipping
+                       binaries on one generated database. Compares the
+                       projects hit and the exit code for
+                       `search content`, whose layout differs on
+                       purpose, and stdout for `search files`. Needs
+                       the installed `templedb` on PATH.
   staged_parity.rs     `vcs diff --staged` through BOTH shipping
                        binaries over seventeen generated databases,
                        stdout byte for byte. The only oracle here whose
@@ -25499,6 +25502,194 @@ step's blocked-reason outliving the blockage — four times now. So:
 
     **Invalid UTF-8 in the parent's command line is not compared.** Both
     sides replace it, and nothing here checks that they replace it alike.
+
+94. **Done, 2026-12-27** — **the project filter the layout hid**.
+    `search content -p` takes an exact slug, as Python's does, and an
+    empty `-p` is no filter in either search. It closes a gap open since
+    step 30, which left it because changing a shipped command was a step
+    of its own.
+
+    ### The gap was wider than its entry
+
+    The entry knew that `-p` went through the fuzzy resolver here. Both
+    binaries on one generated database of four projects, before the
+    change, each cell the exit code and the number of projects hit:
+
+    ```text
+    search content -p      python   port
+    beta                   0 / 1    0 / 1
+    bet, BETA, a name      0 / 0    0 / 1    each
+    bta, alph, no-such     0 / 0    1 / 0    each
+    ''                     0 / 4    1 / 0
+    search files -p ''     0 / 4    0 / 0
+    ```
+
+    **The last two rows were not in it.** Upstream tests the flag with
+    `if args.project`, so an empty value searches everything. The
+    `search files` one is the worse: it exits 0 and prints "No files
+    found" for files that exist. `search -p "$PROJ"` with the variable
+    unset is how a script gets there.
+
+    Both arms now call one `search_project`, so they cannot part again.
+
+    ### Why the sweep never said so
+
+    `search content` is on the sweep's EXPECTED list, because its layout
+    and matching rule differ on purpose, and that tolerates a wrong exit
+    code and a wrong project along with them. Another row would have been
+    tolerated too. `search_parity.rs` reads past the layout instead: for
+    14 values of `-p` it compares the exit code and which projects were
+    hit, on a word both matching rules find, and compares `search files`
+    byte for byte. What each value selects is written in the table and
+    asserted of both sides.
+
+    Twelve mutants, one build, switched on by an environment variable:
+
+    ```text
+    disagreements                   content   files
+    none                            0         0
+    resolved fuzzily                10        10
+    resolved, and a miss widens     9         9
+    -p is ignored                   12        12
+    an empty value is a slug        1         1
+    the value is trimmed            1         1
+    the value is lowercased         1         1
+    ```
+
+    ### What it costs a caller
+
+    `search content x -p templed` used to work here and now finds
+    nothing, and a misspelt project no longer errors. That is upstream's
+    answer and the stricter one was arguably better, but two
+    implementations of one command have to agree on which files it
+    searched. A project that does not exist reads as a term that does
+    not occur, on both sides.
+
+    ### One upstream finding, not fixed here
+
+    `search files` has lost its error handler. In `search.py` the
+    `@handle_errors("search files")` line sits above `reindex`, which was
+    inserted between the decorator and `search_files`. On a database
+    without the tables `search content` ends with "Database schema is
+    missing or outdated" and advice, and `search files` ends with a bare
+    `Error: no such table`. Both exit 1.
+
+    ### What is not done
+
+    **The hit sets are still not compared beyond the filter.** Substring
+    matching against FTS5 is a decision, so only a word both find can be
+    used.
+
+95. **Done, 2026-12-29** — **the archived file that was not a deletion**.
+    `commit`'s scan, `classify_edit_tree` and the scan behind
+    `vcs status --refresh` no longer take every `archived` path for a
+    deleted one. No gap named it. It turned up while reading upstream for
+    the git-timeout gap, which is still open.
+
+    Written on 2026-12-28. That run ended while its final gate was still
+    going and committed nothing. The next run found the tree, checked
+    this entry against upstream again and ran the gate.
+
+    ### What had moved
+
+    `import-history` used to record a path it knows only from git as
+    `active`. Since 2026-12-26 it records `archived`, and upstream changed
+    its two debris guards with it (`446DF332D2CDD2D9`, then
+    `9EACCD2EE7860CBC` the next day). This port still had the old test,
+    `status <> 'active'`. So a live file equal to its last imported commit
+    read as the leftover copy of a deletion:
+
+    - `commit` left it out of the commit;
+    - the refresh's plan left it out of the working state (that plan has
+      no command here yet);
+    - an edit tree whose only unrecorded file it was read as `clean`,
+      which is the verdict `checkout-gc` retires a tree on.
+
+    **Live exposure is zero, and one command wide.** On 2026-12-29 the
+    database held 582 `deleted` rows and no `archived` one, so no sweep
+    row and no live-tree oracle could fail. An `import-history` run over
+    a path with no row makes the first.
+
+    ### The rule now
+
+    A `deleted` row is a tombstone outright. An `archived` one is a
+    deletion when the newest state in its history is one, with the commit
+    id breaking a timestamp tie, and git does not track the path in the
+    tree being asked about. `deleted_in_history` holds that, and both
+    guards call it.
+
+    **The port asks later than Python does.** Upstream asks about every
+    archived row and then compares bytes. Here the bytes come first, since
+    only a match can use the answer and the question can start a `git`.
+    The answers are the same.
+
+    ### How it is checked
+
+    One generated database of 13 paths, two trees holding the same bytes,
+    one of them a git repository, and three CPython entry points:
+    `_scan_changes`, `classify_edit_tree` and `detect_changes`. Which paths
+    are debris is written in the table and asserted of both sides. Two
+    hermetic tests hold the main case without Python.
+
+    Paths called debris in the plain tree, before and after:
+
+    ```text
+                                before   after   CPython
+    commit scan, tree verdict       11       6         6
+    refresh                         11       7         7
+    ```
+
+    The two columns differ by one because upstream's two guards part on a
+    status neither of them names. The refresh asks its history and the
+    other never selects it. Reproduced, and nothing writes such a status.
+
+    Twelve mutants, one build, each caught by the comparison:
+
+    ```text
+    the old rule, in the split / in the refresh
+    any inactive status is asked about
+    an archived path is never a deletion
+    git is not asked / only git is asked
+    the pathspec is not literal
+    a timestamp tie goes to the lower commit id
+    the newest state with a real hash decides
+    only exit 1 means untracked
+    the refresh asks about `archived` alone
+    the refresh does not compare bytes
+    ```
+
+    The next-to-last survived the first run. The table had an unknown
+    status whose history ends deleted and none whose history is live; the
+    thirteenth path is that case.
+
+    The two new queries were also run on Postgres, by hand, over a fresh
+    mirror's 582 tombstoned rows, 575 of them with a history. All equal
+    to SQLite's.
+
+    ### Upstream now has this port's tie-break
+
+    Step 57 added `, vc.id DESC` to the refresh's last-committed lookup
+    because upstream's had no total order. `9EACCD2EE7860CBC` added the
+    same term, so that is one divergence fewer.
+
+    ### One upstream finding, not fixed here
+
+    **In an edit workspace git's half of the rule can never say "live".**
+    `deleted_in_history` reads any failure of `git ls-files` as
+    "untracked", and an edit workspace is not a repository, so it always
+    fails there. A path deleted on one branch and alive on another is
+    therefore debris in a workspace and live in the checkout. The `tracked`
+    row of the table shows it: same bytes, same history, opposite answers.
+    The function's own comment says "unknown counts as live", which holds
+    only when `git` cannot be started. Reproduced on both sides.
+
+    ### What is not done
+
+    **`deleted_in_history` has no 15-second limit here.** It joins the
+    git-timeout entry in *Known gaps*, whose count was also out of date.
+
+    **`import-history` itself is not ported**, so nothing in this port
+    writes an `archived` row.
 
 ### The verdict that had no caller
 

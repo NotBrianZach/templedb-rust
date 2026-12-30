@@ -3792,7 +3792,8 @@ fn classify_request(pid: i64, root: &Path) -> String {
 ///
 /// * **Tombstoned rows and their last non-deleted hash.** The database
 ///   debris pass's whole input. `tracked_files` only returns active
-///   rows, so this is a query of its own.
+///   rows, so this is a query of its own. With each row's status and
+///   newest change, which decide an `archived` path since step 95.
 /// * **Every `checkouts` row's path, kind and `is_active`.** The nested
 ///   set is taken over the unfiltered table and the canonical lookup
 ///   filters on `kind` and `is_active`, so a `templedb edit` landing
@@ -3835,6 +3836,13 @@ fn classify_fingerprint(store: &templedb_db::SqliteStore, corpus: &[(i64, PathBu
                            WHERE vfs.file_id = pf.id
                              AND vfs.change_type <> 'deleted'
                            ORDER BY vc.commit_timestamp DESC LIMIT 1
+                        ), pf.status, (
+                          SELECT vfs.change_type
+                            FROM vcs_file_states vfs
+                            JOIN vcs_commits vc ON vc.id = vfs.commit_id
+                           WHERE vfs.file_id = pf.id
+                           ORDER BY vc.commit_timestamp DESC,
+                                    vfs.commit_id DESC LIMIT 1
                         )
                    FROM project_files pf
                   WHERE pf.project_id = ?1 AND pf.status <> 'active'
@@ -3844,10 +3852,15 @@ fn classify_fingerprint(store: &templedb_db::SqliteStore, corpus: &[(i64, PathBu
             .expect("the live project_files table must be readable");
         for r in &tombstones {
             out.push_str(&format!(
-                "#{pid}\t{}\t{}\n",
+                "#{pid}\t{}\t{}\t{}\t{}\n",
                 r.get_string(0).expect("file_path is NOT NULL"),
                 r.get_opt_string(1)
                     .expect("a nullable hash")
+                    .as_deref()
+                    .unwrap_or("-"),
+                r.get_string(2).expect("not NULL, or the filter drops it"),
+                r.get_opt_string(3)
+                    .expect("a nullable change_type")
                     .as_deref()
                     .unwrap_or("-")
             ));
@@ -11051,5 +11064,295 @@ fn the_truncated_debris_block_agrees_on_everything_order_cannot_decide() {
         "truncation: 7 debris paths, {} lines identical on both sides, \
          5 sampled lines are a filesystem-order choice upstream",
         fixed_mine.len()
+    );
+}
+
+// ---------------------------------------------------------------------
+// Step 95: which `archived` paths are deletions.
+// ---------------------------------------------------------------------
+
+/// What [`WS_SCHEMA`] lacks and `classify_edit_tree` reads.
+const HIST_CHECKOUTS: &str = "
+CREATE TABLE checkouts (
+    id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, checkout_path TEXT NOT NULL,
+    branch_name TEXT DEFAULT 'main', checkout_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_sync_at TEXT, is_active BOOLEAN DEFAULT 1,
+    kind TEXT NOT NULL DEFAULT 'scratch', session_id INTEGER,
+    UNIQUE(project_id, checkout_path));
+";
+
+/// One path, its imported history, and which guards call it debris.
+struct HistCase {
+    path: &'static str,
+    status: &'static str,
+    /// `(commit id, change_type, content_hash)`; `H` is the disk's hash.
+    /// Commits 1 and 2 share a timestamp, 3 is later.
+    states: &'static [(i64, &'static str, &'static str)],
+    /// Staged in the tree that is a git repository.
+    in_git: bool,
+    /// Debris to `split_deletion_debris`: `[plain tree, git tree]`.
+    split: [bool; 2],
+    /// Debris to `detect_changes`: the same two trees.
+    refresh: [bool; 2],
+}
+
+/// Every answer is written here and asserted of both sides, so the two
+/// cannot agree by both being wrong.
+const HIST_CASES: &[HistCase] = &[
+    // The defect: history-only, live, and equal to its last commit.
+    HistCase {
+        path: "live.txt",
+        status: "archived",
+        states: &[(1, "added", "H")],
+        in_git: false,
+        split: [false, false],
+        refresh: [false, false],
+    },
+    HistCase {
+        path: "gone.txt",
+        status: "archived",
+        states: &[(1, "added", "H"), (3, "deleted", "H")],
+        in_git: false,
+        split: [true, true],
+        refresh: [true, true],
+    },
+    // Deleted on some branch, tracked by git in the tree being asked.
+    HistCase {
+        path: "tracked.txt",
+        status: "archived",
+        states: &[(1, "added", "H"), (3, "deleted", "H")],
+        in_git: true,
+        split: [true, false],
+        refresh: [true, false],
+    },
+    HistCase {
+        path: "edited.txt",
+        status: "archived",
+        states: &[(1, "added", "OTHER"), (3, "deleted", "OTHER")],
+        in_git: false,
+        split: [false, false],
+        refresh: [false, false],
+    },
+    // One timestamp, so the commit id decides, in both directions.
+    HistCase {
+        path: "tie_deleted.txt",
+        status: "archived",
+        states: &[(1, "added", "H"), (2, "deleted", "H")],
+        in_git: false,
+        split: [true, true],
+        refresh: [true, true],
+    },
+    HistCase {
+        path: "tie_restored.txt",
+        status: "archived",
+        states: &[(1, "deleted", "H"), (2, "added", "H")],
+        in_git: false,
+        split: [false, false],
+        refresh: [false, false],
+    },
+    // The newest row has no usable hash and still ends the history.
+    HistCase {
+        path: "sentinel.txt",
+        status: "archived",
+        states: &[(1, "added", "H"), (3, "deleted", "DELETED")],
+        in_git: false,
+        split: [true, true],
+        refresh: [true, true],
+    },
+    HistCase {
+        path: "no_history.txt",
+        status: "archived",
+        states: &[],
+        in_git: false,
+        split: [false, false],
+        refresh: [false, false],
+    },
+    // As a pathspec this matches `lit_1.txt`, which git does track.
+    HistCase {
+        path: "lit_*.txt",
+        status: "archived",
+        states: &[(1, "added", "H"), (3, "deleted", "H")],
+        in_git: false,
+        split: [true, true],
+        refresh: [true, true],
+    },
+    HistCase {
+        path: "lit_1.txt",
+        status: "archived",
+        states: &[(1, "added", "H")],
+        in_git: true,
+        split: [false, false],
+        refresh: [false, false],
+    },
+    // A `deleted` row is a tombstone outright: neither its history nor
+    // git is asked.
+    HistCase {
+        path: "tombstone.txt",
+        status: "deleted",
+        states: &[(1, "added", "H")],
+        in_git: true,
+        split: [true, true],
+        refresh: [true, true],
+    },
+    // A status neither side names. The two guards part here, upstream too.
+    HistCase {
+        path: "unknown.txt",
+        status: "retired",
+        states: &[(1, "added", "H"), (3, "deleted", "H")],
+        in_git: false,
+        split: [false, false],
+        refresh: [true, true],
+    },
+    HistCase {
+        path: "unknown_live.txt",
+        status: "retired",
+        states: &[(1, "added", "H")],
+        in_git: false,
+        split: [false, false],
+        refresh: [false, false],
+    },
+];
+
+/// Every row whose `status` is not `active`, by path.
+fn hist_inactive(db: &Path) -> Vec<String> {
+    use templedb_db::Store as _;
+    templedb_db::SqliteStore::open_ro(db)
+        .expect("the generated database")
+        .query(
+            "SELECT file_path FROM project_files WHERE status <> 'active' ORDER BY file_path",
+            &[],
+        )
+        .expect("project_files")
+        .iter()
+        .map(|r| r.get_string(0).unwrap())
+        .collect()
+}
+
+/// `_scan_changes`, `classify_edit_tree` and `detect_changes` agree with
+/// CPython about which archived paths are deletions, over one generated
+/// database and two trees holding the same bytes.
+#[test]
+#[ignore = "needs python3, the installed templedb package and a git binary"]
+fn an_archived_path_is_debris_only_when_cpython_says_its_history_ends_deleted() {
+    let root = conf_scratch("archived-history");
+    let body = |c: &HistCase| format!("the bytes of {}\n", c.path);
+    let mut sql = format!(
+        "{WS_SCHEMA}{HIST_CHECKOUTS}
+         INSERT INTO file_types (id, type_name, category) VALUES (1, 'placeholder', 'x');
+         INSERT INTO vcs_commits
+             (id, project_id, branch_id, commit_hash, author, commit_message, commit_timestamp)
+         VALUES (1, 1, 1, 'H1', 'zach', 'one', '2026-05-01 00:00:00'),
+                (2, 1, 1, 'H2', 'zach', 'two', '2026-05-01 00:00:00'),
+                (3, 1, 1, 'H3', 'zach', 'three', '2026-06-01 00:00:00');\n"
+    );
+    for (i, c) in HIST_CASES.iter().enumerate() {
+        let id = i + 1;
+        sql.push_str(&format!(
+            "INSERT INTO project_files
+                 (id, project_id, file_type_id, file_path, file_name, status)
+             VALUES ({id}, 1, 1, '{p}', '{p}', '{}');\n",
+            c.status,
+            p = c.path
+        ));
+        for (commit, kind, hash) in c.states {
+            let hash = match *hash {
+                "H" => conf_hash(&body(c)),
+                "OTHER" => conf_hash("what it held before the edit\n"),
+                other => other.to_string(),
+            };
+            sql.push_str(&format!(
+                "INSERT INTO vcs_file_states
+                     (commit_id, file_id, file_path, change_type, content_hash)
+                 VALUES ({commit}, {id}, '{}', '{kind}', '{hash}');\n",
+                c.path
+            ));
+        }
+    }
+
+    let expected = |arm: usize, pick: fn(&HistCase) -> [bool; 2]| -> Vec<String> {
+        let mut v: Vec<String> = HIST_CASES
+            .iter()
+            .filter(|c| pick(c)[arm])
+            .map(|c| c.path.to_string())
+            .collect();
+        v.sort();
+        v
+    };
+
+    for (arm, kind) in ["plain", "git"].into_iter().enumerate() {
+        let tree = root.join(kind);
+        std::fs::create_dir_all(&tree).expect("the scratch tree");
+        for c in HIST_CASES {
+            std::fs::write(tree.join(c.path), body(c)).expect("a member");
+        }
+        if kind == "git" {
+            let git = |args: &[&str]| {
+                let ok = Command::new("git")
+                    .args(args)
+                    .current_dir(&tree)
+                    .stdout(Stdio::null())
+                    .status()
+                    .expect("git must be on PATH");
+                assert!(ok.success(), "git {args:?}");
+            };
+            git(&["init", "-q"]);
+            for c in HIST_CASES.iter().filter(|c| c.in_git) {
+                git(&["--literal-pathspecs", "add", "--", c.path]);
+            }
+        }
+        // One file per run: CPython writes to the database it is given.
+        let fresh = |name: &str| {
+            let db = root.join(format!("{kind}-{name}.sqlite"));
+            materialise(&db, &sql);
+            db
+        };
+
+        let want = expected(arm, |c| c.split);
+        let db = fresh("scan");
+        let store = templedb_db::SqliteStore::open_ro(&db).expect("the generated database");
+        let mine = templedb_db::scan_changes(&store, 1, &tree).expect("the port's scan");
+        assert_eq!(mine.deleted_debris, want, "{kind}: the port's scan");
+        let py = parse_scan_changes(&run_python_against(
+            PY_SCAN_CHANGES,
+            &scan_changes_request(1, &tree),
+            Some(&db),
+        ));
+        assert_eq!(py.len(), 1);
+        assert_eq!(py[0].raised, None, "{kind}: CPython's scan");
+        assert_eq!(py[0].debris, want, "{kind}: CPython's scan");
+        if let Verdict::Differ(why) = compare_scan_changes(&store, 1, &tree, &py[0]) {
+            panic!("{kind}: _scan_changes: {why}");
+        }
+
+        let db = fresh("classify");
+        let store = templedb_db::SqliteStore::open_ro(&db).expect("the generated database");
+        let py = parse_classify(&run_python_against(
+            PY_CLASSIFY,
+            &classify_request(1, &tree),
+            Some(&db),
+        ));
+        assert_eq!(py.len(), 1);
+        assert_eq!(py[0].raised, None, "{kind}: CPython's classification");
+        assert_eq!(py[0].deleted_debris, want, "{kind}: CPython's verdict");
+        if let Verdict::Differ(why) = compare_classify(&store, 1, &tree, &py[0]) {
+            panic!("{kind}: classify_edit_tree: {why}");
+        }
+
+        // The report's sample is cut at five in filesystem order, so the
+        // rows left behind are compared instead of its text.
+        let want = expected(arm, |c| c.refresh);
+        let db = fresh("refresh");
+        let templedb_db::Detection::Planned(plan) = ws_detect(&db, &tree) else {
+            panic!("{kind}: a default branch exists");
+        };
+        assert_eq!(plan.debris, want, "{kind}: the port's refresh");
+        let (code, _, stderr) = run_refresh(&db, &tree);
+        assert_eq!(code, Some(0), "{kind}: CPython failed\n{stderr}");
+        assert_eq!(hist_inactive(&db), want, "{kind}: CPython's refresh");
+        assert_eq!(ws_plan_rows(&plan), ws_rows(&db), "{kind}: the rows");
+    }
+    eprintln!(
+        "archived history: {} paths x 2 trees x 3 entry points agree with CPython",
+        HIST_CASES.len()
     );
 }

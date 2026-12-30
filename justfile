@@ -291,6 +291,15 @@ doctor-oracle:
 message-oracle:
     cargo test -p templedb-cli --test message_parity -- --ignored --nocapture
 
+# What `search -p` selects, binary against binary, on one generated
+# database. The sweep cannot hold this: `search content` is in its
+# EXPECTED list for its layout, which tolerates a wrong project filter
+# and a wrong exit code along with it.
+
+# `search -p` against Python, both forms (needs `templedb` on PATH).
+search-oracle:
+    cargo test -p templedb-cli --test search_parity -- --ignored --nocapture
+
 # `doctor::CHECK_NAMES` against `EntityCommands().CHECK_NAMES`. Step 73's
 # harness, and the cheapest target in this file at well under a second:
 # two interpreter starts and no database at all.
@@ -512,7 +521,7 @@ drift PROJECT='templedb-rust' DIR='.': build
     ./target/release/templedb-rs drift {{PROJECT}} {{DIR}}
 
 # Everything that needs SQLite and Python but not Postgres.
-check: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
+check: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
 
 # `nix flake check` over a copy of the sources, never over `.`. An edit
 # workspace is not a git repository, so nix reads it as a `path:` flake
@@ -580,7 +589,7 @@ check-hermetic:
 # question is already answered here, by the step that can fix it.
 # Keep `pg-check` for the question it is actually for: "is the mirror
 # I am about to read by hand still a copy?"
-check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle oracle sweep sweep-pg-fresh backend-test write-test
+check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle oracle sweep sweep-pg-fresh backend-test write-test
 
 # --- Postgres ---------------------------------------------------------
 #

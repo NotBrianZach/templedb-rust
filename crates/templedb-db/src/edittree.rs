@@ -870,14 +870,18 @@ fn nested_checkouts(store: &dyn Store, root: &Path) -> Result<(BTreeSet<PathBuf>
 /// reports an error instead of keeping a tree it would have kept
 /// anyway. Narrower rather than merely different.
 ///
-/// # `status <> 'active'` excludes a NULL status on both sides
+/// # Only `deleted` is a tombstone outright
 ///
-/// SQL three-valued logic, not a quirk of the port: `NULL <> 'active'`
-/// is NULL, which is not true, so a row with no status is neither
-/// active nor tombstoned and can never supply a debris hash. The live
-/// column is `DEFAULT 'active'` and nullable; measured 2026-11-24, all
-/// 2,825 rows carry one of the two words — 2,450 `active` and 375
-/// `deleted`.
+/// *This read `status <> 'active'` until step 95, as upstream's did
+/// until 2026-12-26.* `import-history` gives a path it knows only from
+/// git the status `archived`. Bytes matching such a path's last commit
+/// are a live file the database has not recorded yet, so they are work
+/// unless [`deleted_in_history`] says the history ends in a deletion.
+/// Any other status, NULL included, never supplies a debris hash.
+///
+/// Python asks about every archived row before it compares any bytes.
+/// Here the bytes come first, because only a match can use the answer
+/// and each answer may cost a `git` process.
 pub fn split_deletion_debris(
     store: &dyn Store,
     project_id: i64,
@@ -895,7 +899,7 @@ pub fn split_deletion_debris(
     params.push(Value::from(project_id));
     params.extend(untracked.iter().map(|p| Value::from(p.as_str())));
     let sql = format!(
-        "SELECT pf.file_path, (
+        "SELECT pf.id, pf.file_path, pf.status, (
                   SELECT vfs.content_hash
                     FROM vcs_file_states vfs
                     JOIN vcs_commits vc ON vc.id = vfs.commit_id
@@ -907,19 +911,24 @@ pub fn split_deletion_debris(
                             vfs.commit_id DESC LIMIT 1
                 ) AS last_hash
            FROM project_files pf
-          WHERE pf.project_id = ?1 AND pf.status <> 'active'
+          WHERE pf.project_id = ?1 AND pf.status IN ('deleted', 'archived')
             AND pf.file_path IN ({})",
         marks.join(", ")
     );
     let rows = store
         .query(&sql, &params)
         .context("looking up the content a deleted path last held")?;
-    let mut deleted_hash: BTreeMap<String, Option<String>> = BTreeMap::new();
+    // `file_path` to `(id, is it 'deleted' outright, last_hash)`.
+    let mut last_held: BTreeMap<String, (i64, bool, Option<String>)> = BTreeMap::new();
     for r in &rows {
-        deleted_hash.insert(
-            r.get_string(0).context("project_files.file_path")?,
-            r.get_opt_string(1)
-                .context("vcs_file_states.content_hash")?,
+        last_held.insert(
+            r.get_string(1).context("project_files.file_path")?,
+            (
+                r.get_i64(0).context("project_files.id")?,
+                r.get_string(2).context("project_files.status")? == "deleted",
+                r.get_opt_string(3)
+                    .context("vcs_file_states.content_hash")?,
+            ),
         );
     }
 
@@ -940,15 +949,20 @@ pub fn split_deletion_debris(
         // property of the current SQL rather than of the rule — the
         // same argument `added_after_workspace_was_cut` makes about
         // its empty-`cut` branch.
-        let want = match deleted_hash.get(rel) {
-            Some(Some(h)) if !h.is_empty() => h.clone(),
+        let (file_id, tombstoned, want) = match last_held.get(rel) {
+            Some((id, t, Some(h))) if !h.is_empty() => (*id, *t, h),
             _ => {
                 work.push(rel.clone());
                 continue;
             }
         };
         match std::fs::read(root.join(rel)) {
-            Ok(bytes) if hash_bytes(&bytes) == want => debris.push(rel.clone()),
+            Ok(bytes)
+                if hash_bytes(&bytes) == *want
+                    && (tombstoned || deleted_in_history(store, file_id, root, rel)?) =>
+            {
+                debris.push(rel.clone())
+            }
             _ => work.push(rel.clone()),
         }
     }
@@ -961,6 +975,68 @@ pub fn split_deletion_debris(
         debris.extend(git_debris);
     }
     Ok((work, debris))
+}
+
+/// `deleted_in_history(file_id, root, rel)`: does an `archived` path's
+/// imported history end in a deletion?
+///
+/// `import-history` leaves such a path `archived` rather than marking it
+/// `deleted`, because `materialize` unlinks `deleted` paths even when
+/// `.gitignore` matches them, and a `.env` committed once and then
+/// untracked would go with them.
+///
+/// Two questions. The newest state must be a deletion, with the commit id
+/// breaking a timestamp tie. Then, because that order spans branches, a
+/// path git tracks in `root` itself is live whatever another branch did.
+/// `--literal-pathspecs` keeps a name holding `*` or `[` from matching
+/// its neighbours.
+///
+/// A `git` that cannot be started answers `false`: a wrong "deleted"
+/// drops an edit. A `git` that runs and fails answers `true`, which is
+/// upstream's `returncode != 0` and is what a tree with no repository
+/// gets. Python also gives up after 15 seconds; this does not, see the
+/// README's *Known gaps*.
+pub(crate) fn deleted_in_history(
+    store: &dyn Store,
+    file_id: i64,
+    root: &Path,
+    rel: &str,
+) -> Result<bool> {
+    let last = store
+        .query_opt(
+            "SELECT vfs.change_type
+               FROM vcs_file_states vfs
+               JOIN vcs_commits vc ON vc.id = vfs.commit_id
+              WHERE vfs.file_id = ?1
+              ORDER BY vc.commit_timestamp DESC, vfs.commit_id DESC
+              LIMIT 1",
+            &[Value::from(file_id)],
+        )
+        .context("reading how an archived path's history ends")?;
+    let ends_deleted = match last {
+        Some(r) => r
+            .get_opt_string(0)
+            .context("vcs_file_states.change_type")?
+            .is_some_and(|c| c == "deleted"),
+        None => false,
+    };
+    if !ends_deleted {
+        return Ok(false);
+    }
+    Ok(Command::new("git")
+        .args([
+            "--literal-pathspecs",
+            "ls-files",
+            "--error-unmatch",
+            "--",
+            rel,
+        ])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| !s.success()))
 }
 
 /// `_split_git_deletion_debris(project_id, root, candidates)`.
@@ -1624,6 +1700,52 @@ mod tests {
         let r = classify_edit_tree(&store, 1, &root).unwrap();
         assert_eq!(r.untracked, vec!["gone.txt"]);
         assert!(r.deleted_debris.is_empty());
+    }
+
+    /// An `archived` path is known only from imported git history. Bytes
+    /// equal to its last commit are a live file nobody has recorded, and
+    /// step 95 is the day this port stopped calling them debris.
+    ///
+    /// The scratch tree is no repository, so `ls-files` fails and the
+    /// history alone decides the second half.
+    #[test]
+    fn an_archived_path_is_work_until_its_history_ends_in_a_deletion() {
+        let store = fixture_with_real_hashes();
+        let root = scratch("archived");
+        let body = b"known only from git\n";
+        let hash = hash_bytes(body);
+        store
+            .execute_batch(&format!(
+                "UPDATE project_files SET status = 'archived' WHERE id = 3;
+                 INSERT INTO vcs_file_states
+                     (commit_id, file_id, file_path, change_type, content_hash,
+                      file_size, line_count)
+                 VALUES (11, 3, 'gone.txt', 'added', '{hash}', 20, 1);"
+            ))
+            .unwrap();
+        write(&root, "README.md", README_BODY.as_bytes());
+        write(&root, "src/main.rs", MAIN_BODY.as_bytes());
+        write(&root, "gone.txt", body);
+        let r = classify_edit_tree(&store, 1, &root).unwrap();
+        assert_eq!(r.untracked, vec!["gone.txt"]);
+        // `Clean` here is what let gc retire the tree holding it.
+        assert_eq!(r.verdict, TreeVerdict::HasWork);
+
+        if Command::new("git").arg("--version").output().is_err() {
+            eprintln!("skipping the second half: no git on PATH");
+            return;
+        }
+        store
+            .execute_batch(&format!(
+                "INSERT INTO vcs_file_states
+                     (commit_id, file_id, file_path, change_type, content_hash,
+                      file_size, line_count)
+                 VALUES (14, 3, 'gone.txt', 'deleted', '{hash}', 20, 1);"
+            ))
+            .unwrap();
+        let r = classify_edit_tree(&store, 1, &root).unwrap();
+        assert_eq!(r.deleted_debris, vec!["gone.txt"]);
+        assert_eq!(r.verdict, TreeVerdict::Clean);
     }
 
     /// `split_deletion_debris` with nothing to do issues no query at

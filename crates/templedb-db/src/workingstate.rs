@@ -84,10 +84,10 @@
 //!   success with two files when it should have had three". It errors
 //!   and names the path. 0 of 95,476 live fleet members are over the
 //!   threshold.
-//! * **Three orders Python does not have.** The member loop, the
-//!   tracked-row query and the last-committed lookup are all unordered
-//!   upstream; this module sorts all three and spells the tie-break.
-//!   See *Three orders* below.
+//! * **Two orders Python does not have.** The member loop and the
+//!   tracked-row query are unordered upstream and sorted here. The
+//!   last-committed lookup was a third until upstream added the same
+//!   tie-break on 2026-12-27. See *Three orders* below.
 //! * **`project_files.updated_at` is not in the subset**, so
 //!   [`Effect::Reactivate`] names `status` and nothing else where
 //!   Python also sets `updated_at = datetime('now')`. The column is
@@ -160,10 +160,11 @@
 //! and the subset's `COLLATE "C"` agree on.
 //!
 //! **The last-committed lookup.** `ORDER BY vc.commit_timestamp DESC
-//! LIMIT 1` with no tie-break, over a column whose values are
-//! second-granularity strings. Two commits touching one file in the
-//! same second therefore answer arbitrarily, and the answer is the hash
-//! the whole classification turns on. `, vc.id DESC` is added.
+//! LIMIT 1` had no tie-break until 2026-12-27, over a column whose values
+//! are second-granularity strings. Two commits touching one file in the
+//! same second therefore answered arbitrarily, and the answer is the hash
+//! the whole classification turns on. `, vc.id DESC` was added here first
+//! and upstream now has the same.
 //! Measured 2026-11-30 on the live database: of 9,305 `vcs_file_states`
 //! rows, **4 `(file_id, commit_timestamp)` groups hold more than one
 //! non-deleted state, and all 4 hold more than one distinct
@@ -197,6 +198,7 @@ use anyhow::{Context, Result};
 
 use crate::clock::Clock;
 use crate::content::{read_file_content, FileContent};
+use crate::edittree::deleted_in_history;
 use crate::store::Store;
 use crate::tree::scan_directory;
 use crate::value::Value;
@@ -529,7 +531,15 @@ pub fn detect_changes(
                 let content = content_of(root, rel)?;
 
                 if was_tombstoned {
-                    if last_committed.as_deref() == Some(content.hash_sha256.as_str()) {
+                    // An `archived` path is a live file unless its
+                    // history ends in a deletion. `!= 'deleted'` rather
+                    // than `== 'archived'`: upstream asks the history
+                    // about every status it does not know, where
+                    // `split_deletion_debris` never selects them.
+                    if last_committed.as_deref() == Some(content.hash_sha256.as_str())
+                        && (status.get(rel).and_then(|s| s.as_deref()) == Some("deleted")
+                            || deleted_in_history(store, file_id, root, rel)?)
+                    {
                         // "This is the copy the deletion was ABOUT,
                         // still on disk because the tree predates it."
                         // No record and no effect: the row stays
@@ -1409,6 +1419,23 @@ mod tests {
             plan.conflicting_reactivations.is_empty(),
             "file 104 has no current content row, so the insert can land"
         );
+    }
+
+    /// The same bytes as the debris test above, under the status
+    /// `import-history` gives a path it knows only from git.
+    #[test]
+    fn an_archived_path_equal_to_its_last_commit_is_reactivated_not_debris() {
+        let c = real_hash_fixture();
+        c.execute_batch("UPDATE project_files SET status = 'archived' WHERE id = 103;")
+            .unwrap();
+        let tree = Tree::new("archived-live");
+        tree.write("gone.txt", TOMB);
+        let plan = planned(detect_changes(&c, &pinned(), 4, tree.path()).unwrap());
+        assert!(plan.debris.is_empty());
+        assert_eq!(record(&plan, "gone.txt").state, "unmodified");
+        assert!(writes(&plan)
+            .iter()
+            .any(|e| matches!(e, Effect::Reactivate { file_id: 103, .. })));
     }
 
     #[test]

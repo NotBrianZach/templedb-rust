@@ -534,7 +534,12 @@ const CLAIMS: &[Claim] = &[
     Claim {
         anchor: " more are `#[ignore]`d because they need the installed `templedb`",
         side: Side::Before,
-        of: Of::IgnoredIn(&["staged_parity", "message_parity", "doctor_parity"]),
+        of: Of::IgnoredIn(&[
+            "staged_parity",
+            "message_parity",
+            "doctor_parity",
+            "search_parity",
+        ]),
     },
     // Step 66, and a fifth distinct `#[ignore]` reason rather than a
     // third target under the anchor above, because the reason really is
@@ -1301,6 +1306,7 @@ fn the_source_walk_finds_both_crates_and_every_integration_target() {
         "gate_parity",
         "roster_parity",
         "doctor_parity",
+        "search_parity",
     ] {
         let counts = by_target
             .get(expected)

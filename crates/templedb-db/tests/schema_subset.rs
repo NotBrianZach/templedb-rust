@@ -485,6 +485,7 @@ fn the_walk_finds_every_schema_the_port_declares() {
         // and two of those nine relaxed from the live `NOT NULL` because
         // its subject is a NULL the live table cannot store.
         "templedb-db/tests/checkout_parity.rs",
+        "templedb-cli/tests/search_parity.rs",
     ] {
         assert!(
             by_file.contains_key(expected),

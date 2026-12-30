@@ -118,10 +118,10 @@ itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-863 tests run by `cargo test`, and since 2026-11-17 every number in
+868 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 742 in `templedb-db`'s library, 68 in `templedb-cli`'s, for the
-formatting the SQL layer cannot see, 12 in `tests/front_door.rs`,
+hand: 743 in `templedb-db`'s library, 70 in `templedb-cli`'s, for the
+formatting the SQL layer cannot see, 14 in `tests/front_door.rs`,
 which put a script where Python goes and check what the front door
 hands it, 6 in `tests/sweep_coverage.rs`,
 which checks the parity sweep still covers every command this binary
@@ -780,8 +780,9 @@ three-way rebase behind `--if-match` since the audit, and this port
 measurement behind it, where the reason had been scope. See *The rebase
 this port refuses to do*.
 
-No writes to the live database, either — and that is still true now
-that the binary has seven write commands. There are eight write paths
+No writes to the live database, either, with one exception since step
+99: the front door's row in the command log. No command writes there,
+though the binary has seven write commands. There are eight write paths
 in it: `mirror`, `file set`, `file rm`, `file mark`,
 `vcs commit-staged`, `intent cancel`, `intent create` and
 `intent apply`. All eight write only a Postgres
@@ -5055,7 +5056,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (863), the three self-checks included | yes | yes |
+| unit tests (868), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -25736,6 +25737,21 @@ step's blocked-reason outliving the blockage — four times now. So:
     `file cat` into a full disk or a closed pipe now exits 1, as Python
     does for a long file; it was a panic or a signal. For a file under
     8 KB Python exits 120 there and this exits 1.
+
+99. **Done, 2026-12-30** — **the command log**.
+
+    A command the front door answers now leaves the row in
+    `command_invocations` that Python would. It is the port's one write
+    to the live database, decided by a person. What goes to Python is
+    logged by Python, once. `TEMPLEDB_NO_COMMAND_LOG` turns it off.
+
+    Measured: `just door-oracle` now also compares the two logs after
+    its 40 runs, every column but the time and the duration, and they
+    agree. It adds 0.4 ms to a command (200 runs each way, 3.0 to 3.4).
+    A database locked for writing costs the row after 250 ms.
+
+    Differs: with output to a full disk Python logs success for a short
+    file, because it notices later. This logs the failure.
 
 ### The verdict that had no caller
 

@@ -83,6 +83,7 @@ mod files;
 mod fileset;
 mod fuzzy;
 mod intent;
+mod invocation;
 mod like;
 mod materialize;
 mod mirror;
@@ -113,6 +114,7 @@ mod writer;
 
 pub use backend::pg::PgStore;
 pub use backend::sqlite::SqliteStore;
+pub use invocation::{record_invocation, Arg, Invocation};
 // The four writers are ahead of the CLI, like `tree`'s, `content`'s,
 // `scan`'s, `edittree`'s, `conflict`'s and `materialize`'s exports
 // before them, and for a reason that is now the ordinary one rather

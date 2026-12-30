@@ -842,47 +842,52 @@ fn python_tags(s: &str) -> String {
             // `json.dumps`'s default `separators` is `(', ', ': ')`.
             out.push_str(", ");
         }
-        out.push('"');
-        for c in part.chars() {
-            match c {
-                // The six `ESCAPE_DCT` entries CPython spells as short
-                // escapes. Everything else below 0x20 goes numeric.
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                '\u{8}' => out.push_str("\\b"),
-                '\u{c}' => out.push_str("\\f"),
-                // CPython's `ESCAPE_ASCII` is `([\\"]|[^\ -~])`, so the
-                // characters that survive literally are exactly
-                // `0x20`–`0x7E` minus the two handled above. Spelled as
-                // that range and not as `is_ascii`, which was this
-                // function's first answer and is wrong on one code
-                // point: `U+007F` is ASCII and CPython escapes it. The
-                // oracle arm caught it on the first run.
-                c if (' '..='~').contains(&c) => out.push(c),
-                // `ensure_ascii`. Above the BMP CPython emits the
-                // UTF-16 surrogate pair, which is what `\u` can say.
-                c => {
-                    let n = c as u32;
-                    if n > 0xFFFF {
-                        let v = n - 0x1_0000;
-                        out.push_str(&format!(
-                            "\\u{:04x}\\u{:04x}",
-                            0xD800 + (v >> 10),
-                            0xDC00 + (v & 0x3FF)
-                        ));
-                    } else {
-                        out.push_str(&format!("\\u{n:04x}"));
-                    }
-                }
-            }
-        }
-        out.push('"');
+        push_json_string(&mut out, part);
     }
     out.push(']');
     out
+}
+
+/// `text` as `json.dumps` writes it, quotes included.
+pub(crate) fn push_json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            // The six `ESCAPE_DCT` entries CPython spells as short
+            // escapes. Everything else below 0x20 goes numeric.
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            // CPython's `ESCAPE_ASCII` is `([\\"]|[^\ -~])`, so the
+            // characters that survive literally are exactly
+            // `0x20`–`0x7E` minus the two handled above. Spelled as
+            // that range and not as `is_ascii`, which was this
+            // function's first answer and is wrong on one code
+            // point: `U+007F` is ASCII and CPython escapes it. The
+            // oracle arm caught it on the first run.
+            c if (' '..='~').contains(&c) => out.push(c),
+            // `ensure_ascii`. Above the BMP CPython emits the
+            // UTF-16 surrogate pair, which is what `\u` can say.
+            c => {
+                let n = c as u32;
+                if n > 0xFFFF {
+                    let v = n - 0x1_0000;
+                    out.push_str(&format!(
+                        "\\u{:04x}\\u{:04x}",
+                        0xD800 + (v >> 10),
+                        0xDC00 + (v & 0x3FF)
+                    ));
+                } else {
+                    out.push_str(&format!("\\u{n:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
 }
 
 /// `_collect_commit_metadata`'s flag arm, plus the auto-detect.

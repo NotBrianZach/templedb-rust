@@ -17,15 +17,19 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use templedb_db::Arg;
 
 /// One command the port answers, with everything it may be given.
 struct Route {
     words: &'static [&'static str],
-    /// Exactly this many. Optional ones need a route each.
-    positionals: usize,
-    /// Flags that take no value, as typed. No abbreviation, no
-    /// `--flag=value` and no bundling: those go to Python.
-    switches: &'static [&'static str],
+    /// Exactly these, by the names Python's parser gives them, which are
+    /// what the command log records. Optional ones need a route each.
+    positionals: &'static [&'static str],
+    /// Flags that take no value, as typed, each with its name in Python.
+    /// No abbreviation, no `--flag=value` and no bundling: those go to
+    /// Python.
+    switches: &'static [(&'static str, &'static str)],
 }
 
 /// What the port answers. Reads only: a write is added by a person, one
@@ -34,7 +38,7 @@ struct Route {
 /// Each entry has been compared with Python by `tests/front_door.rs`.
 const LIST: &[Route] = &[Route {
     words: &["file", "cat"],
-    positionals: 2,
+    positionals: &["project", "file_path"],
     switches: &[],
 }];
 
@@ -60,8 +64,14 @@ pub fn is_front_door(argv0: Option<&OsString>) -> bool {
     name == Some(OsStr::new("templedb")) || name == Some(OsStr::new("tdb"))
 }
 
+/// A command line the port is to answer.
+pub struct Ours {
+    pub args: Vec<String>,
+    route: &'static Route,
+}
+
 /// The arguments as text, when the port is the one to answer them.
-pub fn ours(args: &[OsString], env: impl Fn(&str) -> Option<OsString>) -> Option<Vec<String>> {
+pub fn ours(args: &[OsString], env: impl Fn(&str) -> Option<OsString>) -> Option<Ours> {
     if OPT_OUTS.iter().any(|name| env(name).is_some()) || !same_database(&env) {
         return None;
     }
@@ -69,7 +79,51 @@ pub fn ours(args: &[OsString], env: impl Fn(&str) -> Option<OsString>) -> Option
         .iter()
         .map(|a| a.to_str().map(str::to_string))
         .collect::<Option<_>>()?;
-    LIST.iter().any(|r| r.takes(&args)).then_some(args)
+    let route = LIST.iter().find(|r| r.takes(&args))?;
+    Some(Ours { args, route })
+}
+
+impl Ours {
+    /// Note in the command log that this was answered here, as Python
+    /// does for what it answers. Never fails and never says anything.
+    ///
+    /// Not for a command handed to Python, which logs it itself.
+    pub fn log(&self, result: &anyhow::Result<i32>, duration: Duration, host: String) {
+        let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        if std::env::var_os("TEMPLEDB_NO_COMMAND_LOG").is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let Ok(path) = templedb_db::db_path() else {
+            return;
+        };
+        let (exit_code, error_kind) = match result {
+            Ok(code) => (*code, None),
+            Err(e) => (
+                templedb_db::code_of(e),
+                Some(match e.downcast_ref::<OutputFailed>() {
+                    Some(o) if o.0.kind() == std::io::ErrorKind::BrokenPipe => "BrokenPipeError",
+                    _ => "OSError",
+                }),
+            ),
+        };
+        let _ = templedb_db::record_invocation(
+            &path,
+            &templedb_db::Invocation {
+                command: &self.route.words.join("."),
+                args: self.route.named(&self.args),
+                exit_code,
+                error_kind,
+                duration,
+                actor: ["TEMPLEDB_AUTHOR", "TEMPLEDB_ACTOR", "USER"]
+                    .into_iter()
+                    .find_map(set)
+                    .unwrap_or_else(|| "unknown".into()),
+                host,
+                session_id: set("TEMPLEDB_SESSION_ID").and_then(|v| v.trim().parse().ok()),
+                session_name: set("TEMPLEDB_SESSION"),
+            },
+        );
+    }
 }
 
 /// Would both implementations open the same file?
@@ -94,7 +148,7 @@ impl Route {
         let mut positionals = 0;
         for arg in &args[self.words.len()..] {
             if arg.starts_with('-') {
-                if !self.switches.contains(&arg.as_str()) || seen.contains(&arg) {
+                if !self.switches.iter().any(|(s, _)| s == arg) || seen.contains(&arg) {
                     return false;
                 }
                 seen.push(arg);
@@ -104,7 +158,25 @@ impl Route {
                 positionals += 1;
             }
         }
-        positionals == self.positionals
+        positionals == self.positionals.len()
+    }
+
+    /// What was typed, by name. Only for arguments this route takes.
+    fn named<'a>(&self, args: &'a [String]) -> Vec<(&'static str, Arg<'a>)> {
+        let given = &args[self.words.len()..];
+        let texts = given.iter().filter(|a| !a.starts_with('-'));
+        let mut named: Vec<_> = self
+            .positionals
+            .iter()
+            .zip(texts)
+            .map(|(name, text)| (*name, Arg::Text(text)))
+            .collect();
+        for (typed, name) in self.switches {
+            if given.iter().any(|a| a == typed) && !named.iter().any(|(n, _)| n == name) {
+                named.push((name, Arg::Given));
+            }
+        }
+        named
     }
 }
 
@@ -193,8 +265,8 @@ mod tests {
 
     const SAMPLE: Route = Route {
         words: &["file", "ls"],
-        positionals: 1,
-        switches: &["-l", "--long"],
+        positionals: &["project"],
+        switches: &[("-l", "long"), ("--long", "long")],
     };
 
     fn takes(line: &str) -> bool {
@@ -229,6 +301,54 @@ mod tests {
             "file ls ",
         ] {
             assert!(!takes(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn arguments_are_logged_by_their_python_names() {
+        let named = |line: &str| -> Vec<String> {
+            let args: Vec<String> = line.split(' ').map(str::to_string).collect();
+            SAMPLE
+                .named(&args)
+                .into_iter()
+                .map(|(name, value)| match value {
+                    Arg::Text(text) => format!("{name}={text}"),
+                    Arg::Given => name.to_string(),
+                })
+                .collect()
+        };
+        assert_eq!(named("file ls p"), ["project=p"]);
+        assert_eq!(named("file ls -l p --long"), ["project=p", "long"]);
+    }
+
+    /// Python replaces the value of any argument whose name holds one of
+    /// these, and leaves some out. The port does neither, so nothing on
+    /// the list may have one: add that here before listing the command.
+    #[test]
+    fn nothing_listed_has_an_argument_python_would_hide() {
+        const HIDDEN: &[&str] = &[
+            "secret",
+            "password",
+            "passwd",
+            "token",
+            "apikey",
+            "api_key",
+            "credential",
+            "private",
+            "passphrase",
+            "content",
+            "body",
+            "message",
+            "value",
+        ];
+        const LEFT_OUT: &[&str] = &["command", "func", "handler", "json", "project_dir"];
+        for route in LIST {
+            let switches = route.switches.iter().map(|(_, name)| name);
+            for name in route.positionals.iter().chain(switches) {
+                assert!(!HIDDEN.iter().any(|h| name.contains(h)), "{name}");
+                assert!(!LEFT_OUT.contains(name), "{name}");
+                assert!(!name.ends_with("_command") && !name.ends_with("_subcommand"));
+            }
         }
     }
 

@@ -62,14 +62,14 @@ while Python still writes anything would leave two databases that disagree.
       `file cat`. Also decided there:
       - `SUDO_USER` set, or `TEMPLEDB_PATH` set and empty, goes to Python: it opens another database.
       - A listed command that fails before it prints goes to Python too, so refusals are Python's.
+      - What the port answers is recorded in `command_invocations`, as Python records it (step 99).
+        A person decided this on 2026-12-30. It is the only write to the live database that is
+        turned on. Listing a command means giving Python's name for each of its arguments. The
+        counts include every caller, so 2.4 can use them.
 
       **To install it** (a person, in the `templedb` flake): build with `TEMPLEDB_RS_PYTHON` set to
       the full path of the Python launcher, and link `templedb` and `tdb` to `templedb-rs`.
-      Before that, two things:
-      - **Decide about `command_invocations`.** Python records every command there. What the port
-        answers is not recorded, and this port may not write to the live database. `file cat` is
-        16,499 of its 101,978 rows. No other code in the `templedb` package reads the table.
-        It also counts every caller, so 2.4 should use it, and before the counts stop.
+      Before that:
       - The oracles find Python's interpreter by reading `templedb` on PATH as a script. They will
         fail, loudly, until they are pointed at the launcher.
 - [ ] 1.3 **Resolve a session by name.** `TEMPLEDB_SESSION=<name>` is set in every agent

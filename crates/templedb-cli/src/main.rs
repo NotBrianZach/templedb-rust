@@ -1446,12 +1446,17 @@ fn main() {
     // `try_parse_from` cannot refuse what the list accepted unless the
     // list is wrong about the command, and then Python answers.
     let ours = front::ours(&argv[1..], |name| std::env::var_os(name));
-    if let Some(Ok(cli)) =
-        ours.map(|args| Cli::try_parse_from(std::iter::once("templedb".to_string()).chain(args)))
-    {
-        match run(cli) {
-            Err(e) if !e.is::<front::OutputFailed>() => {}
-            answered => finish(answered),
+    if let Some(ours) = ours {
+        let words = std::iter::once("templedb").chain(ours.args.iter().map(String::as_str));
+        if let Ok(cli) = Cli::try_parse_from(words) {
+            let started = std::time::Instant::now();
+            match run(cli) {
+                Err(e) if !e.is::<front::OutputFailed>() => {}
+                answered => {
+                    ours.log(&answered, started.elapsed(), hostname());
+                    finish(answered)
+                }
+            }
         }
     }
     front::exec_python(&argv[1..])

@@ -62,6 +62,16 @@ CREATE TABLE file_contents (
     content_hash TEXT NOT NULL, file_size_bytes INTEGER NOT NULL,
     line_count INTEGER, is_current BOOLEAN DEFAULT 1,
     version INTEGER DEFAULT 1);
+CREATE TABLE command_invocations (
+    id INTEGER PRIMARY KEY, command TEXT NOT NULL, args_json TEXT,
+    project_slug TEXT, exit_code INTEGER, error_kind TEXT,
+    duration_ms INTEGER, actor TEXT, host TEXT, session_id INTEGER,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE vcs_sessions (
+    id INTEGER PRIMARY KEY, name TEXT, author TEXT, host TEXT, pid INTEGER,
+    ended_at TEXT);
+INSERT INTO vcs_sessions (id, name, ended_at) VALUES
+    (1, 'an-agent', NULL), (2, 'an-agent', NULL), (3, 'an-agent', 'yes'), (4, 'other', NULL);
 INSERT INTO projects (id, slug, name) VALUES
     (1, 'alpha', 'Alpha Project'), (2, 'alpha-two', 'second'), (3, 'beta', 'third');
 ";
@@ -185,6 +195,7 @@ fn command(program: &Path, out: &Path) -> Command {
     }
     cmd.env_remove("SUDO_USER")
         .env_remove("TEMPLEDB_SESSION_ID")
+        .env_remove("TEMPLEDB_NO_COMMAND_LOG")
         .env("TEMPLEDB_SESSION", "an-agent")
         .env("TEMPLEDB_PATH", shared().root.join("db.sqlite"))
         .env("TEMPLEDB_RS_PYTHON", &shared().fake)
@@ -466,6 +477,106 @@ fn a_launcher_that_is_missing_or_wrong_is_said_loudly() {
     }
 }
 
+/// The command log, less what differs from run to run.
+fn logged(db: &Path) -> Vec<String> {
+    let db = rusqlite::Connection::open(db).unwrap();
+    let mut rows = db
+        .prepare(
+            "SELECT json_array(command, args_json, project_slug, exit_code, error_kind,
+                               actor, host, session_id)
+               FROM command_invocations
+              WHERE duration_ms >= 0 AND started_at >= datetime('now', '-1 hour')
+           ORDER BY id",
+        )
+        .unwrap();
+    let rows = rows.query_map([], |r| r.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// One row for what is answered here and none for what is handed over,
+/// which Python logs.
+#[test]
+fn what_is_answered_here_is_in_the_command_log() {
+    let out = out("log");
+    let db = out.join("db.sqlite");
+    database(&db);
+    let ask = |args: &[&str], vars: &[(&str, &str)]| {
+        let mut cmd = door(&out);
+        cmd.env("TEMPLEDB_PATH", &db)
+            .env("TEMPLEDB_AUTHOR", "me")
+            .args(args)
+            .envs(vars.iter().copied());
+        run(&mut cmd)
+    };
+    let row = |session: &str| {
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        format!(
+            r#"["file.cat","{{\"file_path\":\"plain.txt\",\"project\":\"beta\"}}","beta",0,null,"me","{}",{session}]"#,
+            host.trim()
+        )
+    };
+    // The newest live session of the name, unless an id is given.
+    ask(&CAT, &[]);
+    ask(&CAT, &[("TEMPLEDB_SESSION_ID", "77")]);
+    ask(&CAT, &[("TEMPLEDB_SESSION_ID", "x")]);
+    ask(&CAT, &[("TEMPLEDB_SESSION", "nobody")]);
+    let mut expected = vec![row("2"), row("77"), row("2"), row("null")];
+    assert_eq!(logged(&db), expected);
+
+    ask(&CAT, &[("TEMPLEDB_NO_COMMAND_LOG", "1")]);
+    ask(&CAT, &[("TEMPLEDB_NO_RUST", "1")]);
+    ask(&["file", "cat", "beta", "no-such-file"], &[]);
+    ask(&["project", "list"], &[]);
+    assert_eq!(logged(&db), expected);
+    ask(&CAT, &[("TEMPLEDB_NO_COMMAND_LOG", "")]);
+    expected.push(row("2"));
+    assert_eq!(logged(&db), expected);
+
+    let full = std::fs::File::create("/dev/full").unwrap();
+    let mut cmd = door(&out);
+    cmd.env("TEMPLEDB_PATH", &db).args(CAT).stdout(full);
+    assert_eq!(cmd.status().unwrap().code(), Some(1));
+    let last = logged(&db).pop().unwrap();
+    assert!(last.contains(r#""beta",1,"OSError""#), "{last}");
+}
+
+/// A log that cannot be written costs the row, not the command.
+#[test]
+fn a_command_log_that_cannot_be_written_changes_nothing() {
+    let out = out("no-log");
+    let db = out.join("db.sqlite");
+    database(&db);
+    let ask = || {
+        let started = std::time::Instant::now();
+        let got = run(door(&out).env("TEMPLEDB_PATH", &db).args(CAT));
+        assert_eq!(got.status.code(), Some(0));
+        assert_eq!(
+            (&got.stdout[..], &got.stderr[..]),
+            (&b"one\ntwo\n"[..], &b""[..])
+        );
+        started.elapsed()
+    };
+    let other = rusqlite::Connection::open(&db).unwrap();
+    // As the live database is, so a writer does not stop readers.
+    let mode: String = other
+        .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let waited = ask();
+    assert!(
+        waited.as_millis() < 5_000,
+        "waited {waited:?} for a busy database"
+    );
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(logged(&db).len(), 0);
+    other
+        .execute_batch("DROP TABLE command_invocations")
+        .unwrap();
+    ask();
+    assert_eq!(calls(&out), 0);
+}
+
 /// Arguments of `file cat`, and who answers them.
 type Case = (&'static str, &'static str, Who);
 
@@ -551,6 +662,12 @@ fn the_door_answers_file_cat_as_python_does() {
                     String::from_utf8_lossy(&port.stderr),
                 ));
             }
+        }
+        // Whoever answered, the log says the same.
+        let [python, port] = dbs.map(|db| logged(&db));
+        assert!(python.len() >= share.len() / 2, "Python logged {python:?}");
+        if python != port {
+            wrong.push(format!("the command log:\n{python:#?}\n{port:#?}"));
         }
         wrong
     };

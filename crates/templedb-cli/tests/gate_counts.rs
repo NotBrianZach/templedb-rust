@@ -545,6 +545,7 @@ const CLAIMS: &[Claim] = &[
             "message_parity",
             "doctor_parity",
             "search_parity",
+            "reads_parity",
             "front_door",
         ]),
     },
@@ -1314,6 +1315,7 @@ fn the_source_walk_finds_both_crates_and_every_integration_target() {
         "roster_parity",
         "doctor_parity",
         "search_parity",
+        "reads_parity",
         "set_parity",
         "front_door",
     ] {

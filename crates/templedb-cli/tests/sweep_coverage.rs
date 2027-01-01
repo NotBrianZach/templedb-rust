@@ -121,6 +121,12 @@ const UNSWEEPABLE: &[(&str, &str)] = &[
          tests. Its flag surface is swept and agrees with no allow-list entry.",
     ),
     (
+        "vcs status",
+        "Python stores the scan it makes and opens a session when it finds none, so \
+         running it here would write to the live database. Compared on generated ones \
+         in tests/reads_parity.rs. Its flag surface is swept.",
+    ),
+    (
         "vcs commit-staged",
         "a write, and a name only this port has. `templedb vcs commit-staged --help` \
          fails on the other side, which is the intended consequence of not calling \

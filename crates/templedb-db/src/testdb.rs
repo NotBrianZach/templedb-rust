@@ -207,15 +207,14 @@ CREATE TABLE vcs_branches (
     UNIQUE(project_id, branch_name)
 );
 
--- Only the four columns the port reads. The live table has ten; the
--- other six belong to `vcs session list`, which is not ported, and
+-- Only the columns the port reads. The live table has ten; the
+-- others belong to `vcs session list`, which is not ported, and
 -- including them here would make the fixture and the Postgres subset
 -- describe different shapes.
 --
 -- `name` and `started_at` arrived with checkout-role resolution:
 -- `CheckoutRepository.current_session_id` resolves TEMPLEDB_SESSION by
--- name, `ORDER BY started_at DESC LIMIT 1`. That is a *read*, unlike
--- the name path `session.rs` declines — see `checkouts.rs`.
+-- name, `ORDER BY started_at DESC LIMIT 1` — see `checkouts.rs`.
 CREATE TABLE vcs_sessions (
     id         INTEGER PRIMARY KEY,
     name       TEXT,
@@ -229,7 +228,10 @@ CREATE TABLE vcs_sessions (
     -- whose author is NULL is also the one shape `vcs status --all`
     -- renders as the literal `None`, which is why `SessionGroup.author`
     -- is an `Option` rather than a `String`.
-    author     TEXT
+    author     TEXT,
+    -- What `session.rs` finds the caller's own session by.
+    host       TEXT,
+    pid        INTEGER
 );
 
 -- migration 113's `kind`. Resolution reads five of nine columns; the
@@ -834,16 +836,16 @@ INSERT INTO vcs_branches (id, project_id, branch_name, is_default, head_commit_i
 -- just after a publish — is reachable too.
 --
 -- The three names are for `checkouts::current_session`, which resolves
--- TEMPLEDB_SESSION where `session.rs` refuses it. `alpha-work` is live,
+-- TEMPLEDB_SESSION by name alone. `alpha-work` is live,
 -- `finished` has ended, and sessions 7-9 are deliberately left nameless
 -- so that a resolver reading the wrong column finds nothing rather than
 -- finding row 7 by accident.
-INSERT INTO vcs_sessions (id, name, started_at, ended_at) VALUES
-    (7,  NULL,         '2026-10-01 09:00:00', NULL),
-    (8,  NULL,         '2026-10-02 09:00:00', '2026-10-07 12:00:00'),
-    (9,  NULL,         '2026-10-03 09:00:00', NULL),
-    (10, 'alpha-work', '2026-10-04 09:00:00', NULL),
-    (11, 'finished',   '2026-10-05 09:00:00', '2026-11-01 00:00:00');
+INSERT INTO vcs_sessions (id, name, started_at, ended_at, author, host, pid) VALUES
+    (7,  NULL,         '2026-10-01 09:00:00', NULL,                  NULL,  NULL,   NULL),
+    (8,  NULL,         '2026-10-02 09:00:00', '2026-10-07 12:00:00', NULL,  NULL,   NULL),
+    (9,  NULL,         '2026-10-03 09:00:00', NULL,                  'ann', 'here', 900),
+    (10, 'alpha-work', '2026-10-04 09:00:00', NULL,                  'ann', 'here', 1000),
+    (11, 'finished',   '2026-10-05 09:00:00', '2026-11-01 00:00:00', 'ann', 'here', 1100);
 
 -- Checkout rows for alpha only. beta has none, which is the state 14 of
 -- the 26 live projects are in and the one that reaches the `repo_url`

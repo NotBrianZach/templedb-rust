@@ -734,6 +734,8 @@ pub fn check_history(
     } else {
         format!("WHERE {}", clauses.join(" AND "))
     };
+    // SQLite reads a negative LIMIT as none; Postgres refuses it.
+    let limit = if limit < 0 { i64::MAX } else { limit };
     params.push(Value::from(limit));
     let sql = format!(
         "SELECT id, check_name, ran_at, status, issue_count

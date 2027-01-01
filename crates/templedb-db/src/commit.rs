@@ -114,9 +114,8 @@ pub(crate) const DELETED: &str = "DELETED";
 /// What a caller may vary about a commit.
 ///
 /// `session` is not an `Option`: this command cannot run without one.
-/// Python resolves through seven steps and two of them insert a row, so
-/// the port accepts an explicit id and declines to guess — and a commit
-/// with no session would have nothing to select. See `session.rs`.
+/// A commit with no session would have nothing to select. See
+/// `session.rs`.
 #[derive(Debug, Clone, Copy)]
 pub struct CommitOptions<'a> {
     pub message: &'a str,

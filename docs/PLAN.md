@@ -40,8 +40,9 @@ at once. Nothing is installed command by command before that. Two things follow:
 1. **Parity is for data.** Stored rows, exit codes, `--json`, and output that scripts read
    (`file cat`, hashes, paths) match Python exactly. Layout, colour and wording of output for
    people may differ. No new work goes into matching them.
-2. **SQLite is the live database until stage 3,** and each machine's local one after it. Writes are ported to SQLite as well as
-   Postgres. They are tested on a copy. **Nothing writes to the live database before the
+2. **SQLite is the live database until stage 3,** and each machine's local one after it. **Commands are ported to SQLite only**
+   (2026-12-31, [SYNC.md](SYNC.md)): Postgres will hold the sync log, and no command runs on it.
+   What already runs on Postgres stays until 2.0 takes it out. Writes are tested on a copy. **Nothing writes to the live database before the
    cutover,** which a person runs.
 3. **Never answer approximately.** After the cutover there is no Python to fall back on. A
    command, flag or environment the port does not fully support is refused, with a message that
@@ -52,8 +53,10 @@ at once. Nothing is installed command by command before that. Two things follow:
 
 ## Next
 
-- [ ] **2.4, the list of every command, comes first.** It says what "everything" is. Then 1.3
-      onward, in order.
+- [ ] **1.5, `graph who-uses`,** then `admin schema`, then onward in order. 1.1 to 1.4, `vcs status`
+      and 2.4 are done.
+- [ ] For a person: agree or change the *Proposal* column of [COMMANDS.md](COMMANDS.md). 2.5 waits
+      for it, stage 1 does not.
 
 ## Stage 1: the reads agents use most
 
@@ -87,28 +90,57 @@ at once. Nothing is installed command by command before that. Two things follow:
       Before that:
       - The oracles find Python's interpreter by reading `templedb` on PATH as a script. They will
         fail, loudly, until they are pointed at the launcher.
-- [ ] 1.3 **Resolve a session by name.** `TEMPLEDB_SESSION=<name>` is set in every agent
+- [x] 1.3 **Resolve a session by name.** `TEMPLEDB_SESSION=<name>` is set in every agent
       shell. The port ignores it with a warning, so `vcs log` shows published commits only and
       hides the caller's own. Found 2026-12-29; the README's "byte-identical" missed it.
-- [ ] 1.4 **Check the simple reads properly.** On live data on 2026-12-29 stdout and exit status matched for
+      Done 2026-12-31, README step 101: by id, by name, and with nothing named by terminal.
+      The port finds a session and does not open one. For reads that shows nowhere but in
+      `vcs_sessions`. For writes it is in 2.2.
+- [x] 1.4 **Check the simple reads properly.** On live data on 2026-12-29 stdout and exit status matched for
       `file cat`, `file ls [-l]`, `file where`, `source snapshot --meta`, `source revisions`,
       `vcs show`, `vcs branch`, `search files`, `project show`, `entity stats`, `intent list` and
       `doctor history`, one or two cases each. Check each properly, with the environment an agent
       has. `file ls` writes a file count to stderr that Python does not; remove it.
+      Done 2026-12-31, README step 102. Not covered: `file cat` refuses content kept outside the
+      database (no file has any today), and with `SUDO_USER` set the port still opens the
+      caller's own database where Python opens that user's. Settle the second before the cutover.
 - [ ] 1.5 `vcs status`, then `graph who-uses`, then `admin schema`.
+      - `vcs status`: done 2026-12-31, README step 103, `--json` included. It answers as if the
+        scan had been stored and stores nothing: see 2.2. It refuses a tree that holds a file over
+        10 MB, which Python keeps outside the database.
+      - `graph who-uses` and `admin schema`: not started.
 
 ## Stage 2: replace Python
 
+- [ ] 2.0 Take the commands' Postgres half out of the gate: the mirrored sweep, the write tests on Postgres and
+      the generated Postgres schema. First list what SQLite does not test without them, and move those
+      tests. Then remove the code only they used. Keep `pg-up` and the driver: the hub needs them.
 - [ ] 2.1 SQLite writes for what already writes to Postgres: `file set`, `commit`, `file rm`.
       `file set --if-match` first has three inputs to bring into line with Python: README, *Known gaps*.
 - [ ] 2.2 `vcs session`, `edit`, `vcs add`, `vcs commit`.
+      Store what `vcs status` scans, or scan in each command that reads the stored rows: `vcs add`,
+      `vcs commit` and `vcs diff` without a file read `vcs_working_state`. The plan of the write
+      exists (`workingstate.rs`). It also dates each new content, and a later scan uses that date to
+      tell an old tree from new work.
+      Then a write that finds no session opens one, as Python does. Until then `file set`,
+      `file rm` and `commit` refuse a name that matches none. With nothing named and no session
+      in the terminal, `file set` stages nothing and `commit` lands as already published: both
+      are wrong once these write to SQLite, so settle this with 2.1.
+- [ ] 2.7 (before 2.3) [SYNC.md](SYNC.md) section 11, steps 1 to 4, one at a time and on copies: names that
+      hold on every machine and the new commit id; the groups of tables and the check that none is
+      left out; an entry with every shared write, and the replay test; merging a diverged branch.
+      The changes to the live schema are written down for the cutover and not made.
 - [ ] 2.3 `publish run`, on a scratch repository with a local remote. Never a real one.
-- [ ] 2.4 `docs/COMMANDS.md`: every Python command, its use in transcripts, timers, Emacs, the
+- [x] 2.4 `docs/COMMANDS.md`: every Python command, its use in transcripts, timers, Emacs, the
       GUI and other code, whether the port has it, and a proposal to keep or drop it. **A proposal
       only.** A person decides.
+      Done 2026-12-30, README step 100. `scripts/command-list.py` refreshes its counts, and with
+      `--check` says which commands Python has gained since. Run that before the cutover.
 - [ ] 2.5 The rest of the table above, then what 2.4 keeps.
 - [ ] 2.6 A design for the GUI, the MCP server, the agent runner and the timers. They are Python,
       no count above includes them, and they are probably the largest part.
+      The command log, counted for 2.4, does include some: the hook run before every agent tool
+      call and the guard of unattended runs are a third of all calls.
 
 ## Stage 3: one shared Postgres, and machines that work offline
 
@@ -130,9 +162,10 @@ What this means for stage 2, now:
   down the places that already do.
 - Keep each write in one transaction that could be recorded and replayed as a unit.
 
-Still to be designed: what is shared and what stays on its machine (agent sessions, checkouts
-and caches probably stay), what a new machine downloads, the merge rule for things that are not
-files, secrets, and what replaces the cr-sqlite sync, which carries no file contents.
+The design is in [SYNC.md](SYNC.md), drafted 2026-12-31: what is shared and what stays on its machine,
+what a new machine downloads, the merge rules, secrets, and what replaces the cr-sqlite sync. It was
+agreed that day. The hub holds a log of changes, the file contents and the branch heads, and not a copy
+of all tables. Its steps 1 to 4 need no hub and are 2.7. The rest is stage 3.
 
 **The hub machine and its backups are decided** (by the user, 2026-12-29 and 30). The plan is in the
 private `system_config` project, because this repository is public:

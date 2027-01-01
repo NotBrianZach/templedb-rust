@@ -304,6 +304,11 @@ message-oracle:
 search-oracle:
     cargo test -p templedb-cli --test search_parity -- --ignored --nocapture
 
+# The simple reads against Python, on rows and arguments the sweep
+# cannot hold (needs `templedb` on PATH).
+reads-oracle:
+    cargo test -p templedb-cli --test reads_parity -- --ignored --nocapture
+
 # Each command the front door answers, asked of it and of Python.
 door-oracle:
     cargo test -p templedb-cli --test front_door -- --ignored --nocapture
@@ -375,7 +380,8 @@ roster-oracle:
 # harness.
 #
 # It is separate from `sweep` for the plainest reason any of these four
-# targets has, and it is not the sweep's fault: **there is no command**.
+# targets had, and it is not the sweep's fault: **there was no command**
+# until step 103, whose own check is in `reads-oracle`.
 # `templedb-rs vcs status` does not exist — the renderer, `_active_merges`
 # and the `--refresh` write all stand between these two functions and a
 # subcommand — so there is no invocation for a sweep row to spell. The
@@ -539,7 +545,7 @@ drift PROJECT='templedb-rust' DIR='.': build
     ./target/release/templedb-rs drift {{PROJECT}} {{DIR}}
 
 # Everything that needs SQLite and Python but not Postgres.
-check: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle door-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
+check: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle reads-oracle door-oracle staged-oracle doctor-oracle checkout-oracle status-oracle oracle sweep
 
 # `nix flake check` over a copy of the sources, never over `.`. An edit
 # workspace is not a git repository, so nix reads it as a `path:` flake
@@ -607,7 +613,7 @@ check-hermetic:
 # question is already answered here, by the step that can fix it.
 # Keep `pg-check` for the question it is actually for: "is the mirror
 # I am about to read by hand still a copy?"
-check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle door-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle set-oracle oracle sweep sweep-pg-fresh backend-test write-test
+check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle reads-oracle door-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle set-oracle oracle sweep sweep-pg-fresh backend-test write-test
 
 # --- Postgres ---------------------------------------------------------
 #

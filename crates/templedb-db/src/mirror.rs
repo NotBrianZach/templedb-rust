@@ -248,6 +248,9 @@ pub(crate) const TABLES: &[TableSpec] = &[
     // dependency is not enforced.
     TableSpec {
         name: "vcs_sessions",
+        // Seven columns of ten. `host` and `pid` are what `session.rs`
+        // finds the caller's own session by. For the other five:
+        //
         // Five columns of ten, and **five** readers rather than one.
         // Recounted 2026-12-05, because this comment said "three" and
         // named two, which is the same shape of claim as a stale count
@@ -284,8 +287,24 @@ pub(crate) const TABLES: &[TableSpec] = &[
         // alternative was leaving `--all` unported, and a grouping
         // whose header says `None` where Python names a person is a
         // divergence on stdout.
-        columns: &["id", "name", "started_at", "ended_at", "author"],
-        types: &[Type::INT8, Type::TEXT, Type::TEXT, Type::TEXT, Type::TEXT],
+        columns: &[
+            "id",
+            "name",
+            "started_at",
+            "ended_at",
+            "author",
+            "host",
+            "pid",
+        ],
+        types: &[
+            Type::INT8,
+            Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+            Type::INT8,
+        ],
         key: &["id"],
         page: 2000,
     },

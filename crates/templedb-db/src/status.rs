@@ -19,10 +19,14 @@
 //! its one to three lines        step 70
 //! the rest of _human            step 71   every line, and their order
 //! detect_changes, as a write    still open
-//! vcs status, the command       still open
+//! vcs status, the command       step 103  in the CLI, storing nothing
 //! ```
 //!
-//! # Why this is not the command
+//! # Why this was not the command
+//!
+//! Until step 103. `templedb-cli`'s `status_cmd.rs` is the command now. It
+//! passes the refresh to [`get_status_after`] instead of storing it, so
+//! what follows about the write still holds for the write.
 //!
 //! Three things stood between these functions and
 //! `templedb-rs vcs status`. **Steps 69, 70 and 71 closed all of them
@@ -113,8 +117,8 @@
 //!
 //! Python's `get_status` resolves its session id through
 //! `VCSService.get_current_session`, which **creates a row** when
-//! nothing matches — step 6 of its seven-step resolution. This port's
-//! rule since step 16 is *resolve never, accept always*, so
+//! nothing matches. This port finds the same session and does not create
+//! one for a read (`session.rs`), so
 //! [`get_status`] takes `Option<SessionId>` and the `None` arm is
 //! ordinary rather than an error.
 //!
@@ -261,7 +265,9 @@
 use crate::session::SessionId;
 use crate::store::Store;
 use crate::value::Value;
+use crate::workingstate::Refresh;
 use anyhow::{Context, Result};
+use std::collections::BTreeSet;
 
 /// What `get_status` answers: the five lists, the identity and the
 /// pending count.
@@ -436,6 +442,19 @@ pub fn get_status(
     project_id: i64,
     session: Option<SessionId>,
 ) -> Result<Status> {
+    get_status_after(store, project_id, session, None)
+}
+
+/// [`get_status`] as it would answer once `refresh` had been stored.
+///
+/// The refresh rewrites the default branch's rows and the lists are read
+/// from the active branch's, so it counts only when those are the same.
+pub fn get_status_after(
+    store: &dyn Store,
+    project_id: i64,
+    session: Option<SessionId>,
+    refresh: Option<&Refresh>,
+) -> Result<Status> {
     // Python's `get_current_branch`, which is `get_active_branch` and
     // then `get_default_branch` if that was None. One call here, which
     // is `crate::vcs::active_branch` — the same function `vcs log`'s
@@ -484,16 +503,30 @@ pub fn get_status(
     };
     let branch = branch.get_string(0)?;
 
-    let rows = store
-        .query(
-            "SELECT ws.state, ws.staged_by_session_id, pf.file_path
-               FROM vcs_working_state ws
-               JOIN project_files pf ON ws.file_id = pf.id
-              WHERE ws.project_id = ?1 AND ws.branch_id = ?2
-              ORDER BY pf.file_path",
-            &[Value::from(project_id), Value::from(branch_id)],
-        )
-        .context("reading the working state")?;
+    // State, the session that staged it, and the path.
+    let rows: Vec<(String, Option<i64>, String)> = match refresh {
+        Some(r) if r.branch_id == branch_id => r
+            .records
+            .iter()
+            .map(|r| (r.state.clone(), r.staged_by_session_id, r.file_path.clone()))
+            .collect(),
+        _ => {
+            let stored = store
+                .query(
+                    "SELECT ws.state, ws.staged_by_session_id, pf.file_path
+                       FROM vcs_working_state ws
+                       JOIN project_files pf ON ws.file_id = pf.id
+                      WHERE ws.project_id = ?1 AND ws.branch_id = ?2
+                      ORDER BY pf.file_path",
+                    &[Value::from(project_id), Value::from(branch_id)],
+                )
+                .context("reading the working state")?;
+            stored
+                .iter()
+                .map(|r| Ok((r.get_string(0)?, r.get_opt_i64(1)?, r.get_string(2)?)))
+                .collect::<Result<_>>()?
+        }
+    };
 
     let sid = session.map(SessionId::get);
     let mut staged = Vec::new();
@@ -501,10 +534,7 @@ pub fn get_status(
     let mut modified = Vec::new();
     let mut untracked = Vec::new();
     let mut conflicts = Vec::new();
-    for row in &rows {
-        let state = row.get_string(0)?;
-        let owner = row.get_opt_i64(1)?;
-        let path = row.get_string(2)?;
+    for (state, owner, path) in rows {
         // Five independent filters, not a partition — Python's, and the
         // two overlaps it leaves are the module doc's two findings. A
         // `match` here would be the tidy version and would answer
@@ -648,9 +678,26 @@ impl SessionGroup {
 /// way rather than by sorting afterwards, so the two agree by
 /// construction on a result the engine returned in a different order.
 pub fn all_sessions_view(store: &dyn Store, project_id: i64) -> Result<Vec<SessionGroup>> {
+    all_sessions_view_after(store, project_id, None)
+}
+
+/// [`all_sessions_view`] as it would answer once `refresh` had been stored.
+///
+/// A refresh stages nothing and moves nothing between sessions. It keeps a
+/// staged row or drops it, so this only leaves out the ones it drops.
+pub fn all_sessions_view_after(
+    store: &dyn Store,
+    project_id: i64,
+    refresh: Option<&Refresh>,
+) -> Result<Vec<SessionGroup>> {
+    let kept: Option<(i64, BTreeSet<i64>)> = refresh.map(|r| {
+        let ids = r.records.iter().filter(|r| r.preserved);
+        (r.branch_id, ids.filter_map(|r| r.file_id).collect())
+    });
     let rows = store
         .query(
-            "SELECT vs.id, vs.name, vs.author, vs.ended_at, pf.file_path
+            "SELECT vs.id, vs.name, vs.author, vs.ended_at, pf.file_path,
+                    ws.branch_id, ws.file_id
                FROM vcs_working_state ws
                JOIN project_files pf ON ws.file_id = pf.id
                JOIN vcs_sessions vs ON ws.staged_by_session_id = vs.id
@@ -662,6 +709,11 @@ pub fn all_sessions_view(store: &dyn Store, project_id: i64) -> Result<Vec<Sessi
 
     let mut groups: Vec<SessionGroup> = Vec::new();
     for row in &rows {
+        if let Some((branch, files)) = &kept {
+            if row.get_i64(5)? == *branch && !files.contains(&row.get_i64(6)?) {
+                continue;
+            }
+        }
         let session_id = row.get_i64(0)?;
         let path = row.get_string(4)?;
         // `groups.last_mut()` and not a lookup over the whole vector:

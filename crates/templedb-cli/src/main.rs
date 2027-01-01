@@ -20,6 +20,7 @@ use templedb_db::{Direction, ProjectLookup, SnapshotBody};
 
 mod drift_view;
 mod front;
+mod status_cmd;
 mod summary_view;
 mod table;
 mod where_view;
@@ -34,6 +35,9 @@ mod where_view;
 writes are deliberately not implemented yet."
 )]
 struct Cli {
+    /// Output as JSON. `vcs status` only: every other command refuses it.
+    #[arg(short, long)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -583,14 +587,11 @@ enum FileCmd {
         #[arg(short = 's', long)]
         stage: bool,
         /// Record the intent against this session, and stage the write
-        /// as it. A numeric id naming a live row; outranks
-        /// `TEMPLEDB_SESSION_ID`.
+        /// as it. Outranks `TEMPLEDB_SESSION_ID` and `TEMPLEDB_SESSION`.
         ///
-        /// An id and not a name. Python accepts `ID|NAME` and its name
-        /// path *creates* the session when none matches, which is the
-        /// one thing this port will not do — see *Sessions* in the
-        /// README. `--session 1163` works; `--session my-agent` is
-        /// refused and says why.
+        /// Digits are an id and anything else is the name of a live
+        /// session of yours. Python opens a session for a name that
+        /// matches none; this refuses.
         ///
         /// Python's reason for having the flag at all applies here
         /// unchanged, and it is a subprocess problem: identity is
@@ -601,7 +602,7 @@ enum FileCmd {
         /// port now has a stage to misplace the same way, so pin the
         /// same id for the `file set` and the `vcs commit-staged` that
         /// follows it or the commit will find nothing.
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID|NAME")]
         session: Option<String>,
         /// After writing, commit this session's staged files. Implies
         /// `--stage`.
@@ -639,7 +640,7 @@ enum FileCmd {
     /// omission: Python's `file rm` has none either, so the surfaces
     /// agree exactly and the sweep's flag stage needs no allow-list
     /// entry for this command. The session therefore comes from
-    /// `TEMPLEDB_SESSION_ID` only — there is no `--session` here, where
+    /// the environment only — there is no `--session` here, where
     /// `file set` has one because *Python* has one. Inventing the flag
     /// would widen a surface for this port's convenience, which is the
     /// thing `file where` was given no `--no-color` to avoid.
@@ -853,14 +854,10 @@ enum EntityCmd {
 enum VcsCmd {
     /// Show commit history.
     ///
-    /// Defaults to Python's default view — the published commits plus
-    /// the ones owned by your session — when a session is identified,
-    /// and to the published view alone when none is. A session is
-    /// identified by `TEMPLEDB_SESSION_ID` naming a live row and by
-    /// nothing else: Python would additionally guess from the process
-    /// tree and *create* a row if it had to, which is a write a read
-    /// command must not perform. The view is printed in the header
-    /// either way, so the output says which one you got.
+    /// The published commits, plus the ones owned by your session:
+    /// `TEMPLEDB_SESSION_ID`, `TEMPLEDB_SESSION`, or the one this
+    /// terminal already has. Python opens a session when there is none.
+    /// This does not, and the commits shown are the same.
     Log {
         project: String,
         /// Number of commits to show
@@ -900,6 +897,25 @@ enum VcsCmd {
         /// them.
         #[arg(long, conflicts_with = "all_sessions")]
         published: bool,
+    },
+    /// Show what is staged, changed and new in the project's tree.
+    ///
+    /// Scans the tree when it has changed since the last stored scan.
+    /// Python stores the new scan. This does not, and the answer is the
+    /// same. Nor does it open a session when there is none, so the
+    /// `Session:` line is missing where Python prints one it just made.
+    Status {
+        project: String,
+        /// Scan the tree whether or not it has changed.
+        #[arg(short, long)]
+        refresh: bool,
+        /// Show the staged files of every session, grouped by session.
+        #[arg(long)]
+        all: bool,
+        /// Answer for this live session, by id or by name. Outranks the
+        /// environment.
+        #[arg(long, value_name = "ID|NAME")]
+        session: Option<String>,
     },
     /// List branches, with the active one marked.
     ///
@@ -985,11 +1001,10 @@ enum VcsCmd {
     /// `TEMPLEDB_WRITE_URL` — and never the live SQLite database.
     /// Requires `TEMPLEDB_RS_ALLOW_WRITES=1`.
     ///
-    /// Needs an explicit session: `TEMPLEDB_SESSION_ID` or
-    /// `--session <id>`. Python would guess from the process tree and
-    /// *create* a row if it had to; this accepts or declines. Staged
-    /// rows belong to a session, so there is nothing to commit without
-    /// one — it refuses rather than staging into a guess.
+    /// Needs a session: `--session`, `TEMPLEDB_SESSION_ID`,
+    /// `TEMPLEDB_SESSION`, or the one this terminal already has. Staged
+    /// rows belong to one, so without it there is nothing to commit.
+    /// Python would open a new one, and then find nothing staged in it.
     ///
     /// Takes an exact slug, not a fuzzy name, for the reason `file set`
     /// does: a mis-resolved write lands in the wrong project's history.
@@ -1015,12 +1030,9 @@ enum VcsCmd {
         /// then the literal `unknown` — Python's chain.
         #[arg(long)]
         author: Option<String>,
-        /// Whose staged rows to commit. A numeric id naming a live row;
-        /// outranks `TEMPLEDB_SESSION_ID`.
-        ///
-        /// An id and not a name, as everywhere else in this port: the
-        /// name path *creates* the session over there.
-        #[arg(long, value_name = "ID")]
+        /// Whose staged rows to commit: the id of a live session, or the
+        /// name of one of yours. Outranks the environment.
+        #[arg(long, value_name = "ID|NAME")]
         session: Option<String>,
     },
     /// Show commit metadata, its changed-file list, and a diff of each
@@ -1125,7 +1137,7 @@ enum DoctorCmd {
         /// and raises, while clap refuses it during parsing. Both
         /// refuse; the statuses differ (clap's 2, Python's 1) and the
         /// flag surfaces do not, which is what the sweep compares.
-        #[arg(long, default_value_t = 30)]
+        #[arg(long, default_value_t = 30, allow_negative_numbers = true)]
         limit: i64,
     },
 }
@@ -1179,7 +1191,7 @@ enum IntentCmd {
         #[arg(short, long)]
         project: Option<String>,
         /// Filter by session id
-        #[arg(short, long, value_name = "ID")]
+        #[arg(short, long, value_name = "ID", allow_negative_numbers = true)]
         session: Option<i64>,
         /// Include applied + cancelled
         #[arg(long)]
@@ -1191,7 +1203,7 @@ enum IntentCmd {
         /// `doctor history`'s note exactly, including that clap
         /// refuses a non-numeric value at parse time with status 2
         /// where Python raises inside the function with status 1.
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, allow_negative_numbers = true)]
         limit: i64,
     },
     /// Show one intent in full
@@ -1453,7 +1465,7 @@ fn main() {
             match run(cli) {
                 Err(e) if !e.is::<front::OutputFailed>() => {}
                 answered => {
-                    ours.log(&answered, started.elapsed(), hostname());
+                    ours.log(&answered, started.elapsed(), templedb_db::hostname());
                     finish(answered)
                 }
             }
@@ -1489,6 +1501,15 @@ fn finish(result: Result<i32>) -> ! {
 }
 
 fn run(cli: Cli) -> Result<i32> {
+    let has_json = matches!(
+        &cli.command,
+        Command::Vcs {
+            command: VcsCmd::Status { .. }
+        }
+    );
+    if cli.json && !has_json {
+        anyhow::bail!("--json is not supported for this command yet, only for `vcs status`");
+    }
     // `mirror` is handled before the read store is opened, because it
     // is the one command that does not read through the backend the
     // environment selects — it always goes SQLite -> Postgres. Opening
@@ -1623,12 +1644,10 @@ fn run(cli: Cli) -> Result<i32> {
                 println!("Project: {}", d.slug);
                 // Python prints these through f-strings over values that
                 // may be None, so a missing name renders as the bare
-                // word `None` and a missing repo_url as `N/A` — it uses
-                // `.get(..., 'N/A')` for the latter two and plain
-                // interpolation for the name. Reproduced, because this
-                // is the output being diffed.
+                // word `None`, and so do the other two: their
+                // `.get(..., 'N/A')` only covers an absent key.
                 println!("Name: {}", d.name.as_deref().unwrap_or("None"));
-                println!("Repository: {}", d.repo_url.as_deref().unwrap_or("N/A"));
+                println!("Repository: {}", d.repo_url.as_deref().unwrap_or("None"));
                 println!("Branch: {}", d.git_branch.as_deref().unwrap_or("None"));
                 println!();
                 println!("Files: {}", d.file_count);
@@ -1652,11 +1671,17 @@ fn run(cli: Cli) -> Result<i32> {
         },
         Command::File { command } => match command {
             FileCmd::Cat { project, path } => {
-                let slug = resolve_project(&store, &project)?;
+                let p = resolve_project_row(&store, &project)?;
+                let f = resolve_file(&store, &p, &path)?;
+                let text = templedb_db::current_text(&store, f.id)
+                    .with_context(|| format!("{}/{}", p.slug, f.file_path))?;
+                if f.file_path != path {
+                    eprintln!("Matched file: {}", f.file_path);
+                }
                 // The bytes and nothing after them: the stored blob
                 // keeps its own trailing newline, and adding one makes
                 // `| sha256sum` disagree with Python's `file cat`.
-                front::write_stdout(templedb_db::read_file(&store, &slug, &path)?.as_bytes())?;
+                front::write_stdout(text.as_bytes())?;
             }
             FileCmd::Set {
                 project,
@@ -1748,9 +1773,10 @@ fn run(cli: Cli) -> Result<i32> {
                     anyhow::bail!(
                         "--commit needs a session: the commit selects staged rows by \
                          session, so without one it would find nothing to commit.\n\
-                         \x20 Pass --session <ID>, or set {}. Live ids: \
+                         \x20 Pass --session, or set {} or {}. Live ones: \
                          `templedb vcs session list --active`.\n\
                          \x20 Nothing has been written.",
+                        templedb_db::SESSION_NAME_ENV,
                         templedb_db::SESSION_ID_ENV
                     );
                 }
@@ -1938,52 +1964,17 @@ fn run(cli: Cli) -> Result<i32> {
                 let mut writer = templedb_db::PgWriter::open()?;
                 let clock = templedb_db::Clock::from_env()?;
                 let mut tx = writer.transaction()?;
-                // No pin, because there is no flag to carry one: the
-                // resolver reads `TEMPLEDB_SESSION_ID` and checks
-                // liveness. Resolved against the write target inside
-                // the write transaction, for the reason `file set`'s
-                // is — the reader and the writer are different
-                // databases.
-                let session = templedb_db::resolve_session_tx(&mut tx, None)?;
-                let Some(session) = session else {
-                    // The documented cost of *resolve never, accept
-                    // always*, and here it is the whole command rather
-                    // than a side effect of one: `file set` without a
-                    // session still writes the content and stages
-                    // nothing, and this has nothing left to do.
-                    //
-                    // The `TEMPLEDB_SESSION` note is included, unlike
-                    // `intent create`'s, and that is the measured call
-                    // rather than a copy: Python's `file rm` goes
-                    // through `get_current_session`, whose step 3 reads
-                    // the *name* variable and creates the session when
-                    // none matches. Measured on a copy of the live
-                    // database 2026-11-18 — `TEMPLEDB_SESSION=zz-no-
-                    // such-name templedb file rm …` exited 0 and minted
-                    // session 1333. So ignoring the name genuinely
-                    // changes the answer here, which is the condition
-                    // `ignored_name`'s doc comment sets for warning
-                    // about it.
-                    let scattered = match templedb_db::ignored_name(None) {
-                        Some(name) => format!(
-                            "\n{} is set to {name:?}, which this port does not resolve — \
-                             the name path creates the session when none matches, and \
-                             Python's `file rm` takes it. Pass the id instead.",
-                            templedb_db::SESSION_NAME_ENV
-                        ),
-                        None => String::new(),
-                    };
+                // Resolved against the write target inside the write
+                // transaction, for the reason `file set`'s is — the
+                // reader and the writer are different databases. No
+                // pin: Python has no `--session` on this command.
+                let Some(session) = templedb_db::resolve_session_tx(&mut tx, None)? else {
                     anyhow::bail!(
-                        "`file rm` needs a session: set {}.\n\
-                         A staged row is owned by one, and a NULL \
-                         `staged_by_session_id` means *unstaged* rather than staged \
-                         by nobody — `vcs commit-staged` would find nothing and \
-                         `templedb publish` would ship nothing and report success.\n\
-                         There is no --session flag here because Python has none on \
-                         this command; this port will not guess either, where Python \
-                         resolves through the process tree and creates a row when \
-                         that fails.\n\
-                         Pick a live id from `templedb vcs session list --active`.{scattered}",
+                        "`file rm` needs a session: set {} or {}.\n\
+                         A staged row is owned by one, and this terminal has none. \
+                         Python would open one here and this port does not yet. \
+                         Start one with `templedb vcs session start --name <name>`.",
+                        templedb_db::SESSION_NAME_ENV,
                         templedb_db::SESSION_ID_ENV
                     );
                 };
@@ -2062,11 +2053,16 @@ fn run(cli: Cli) -> Result<i32> {
             } => {
                 let slug = resolve_project(&store, &project)?;
                 let keep: Option<templedb_db::EditModeFilter> = edit_mode.map(Into::into);
-                let files: Vec<_> = templedb_db::list_files(&store, &slug, &prefix)?
-                    .into_iter()
-                    .filter(|f| keep.is_none_or(|k| k.keeps(f.edit_mode.as_deref())))
-                    .collect();
-                for f in &files {
+                let all = templedb_db::list_files(&store, &slug, "")?;
+                if all.is_empty() {
+                    println!("No files found in project '{project}'");
+                    return Ok(0);
+                }
+                let kept = all.iter().filter(|f| {
+                    f.path.starts_with(&prefix)
+                        && keep.is_none_or(|k| k.keeps(f.edit_mode.as_deref()))
+                });
+                for f in kept {
                     if long {
                         // `{:>6}`, not `{:>7}`: Python's width is 6 and
                         // this printed one space wider on every row of
@@ -2083,7 +2079,6 @@ fn run(cli: Cli) -> Result<i32> {
                         println!("{}", f.path);
                     }
                 }
-                eprintln!("\n{} file(s)", files.len());
             }
             FileCmd::Retype {
                 project,
@@ -2696,56 +2691,38 @@ fn run(cli: Cli) -> Result<i32> {
                 session: _,
             } => {
                 let p = resolve_project_row(&store, &project)?;
-                // Before the queries, and at the edge: the identity is
-                // an argument from here down, exactly as the clock is.
-                // `None` for the pin because `vcs log` has no
-                // `--session <id>` — Python's is a boolean no-op on this
-                // command, and the `ID|NAME` form lives on the staging
-                // commands.
-                let session = templedb_db::resolve_session(store.as_ref(), None)?;
-                if let Some(name) = templedb_db::ignored_name(session) {
-                    eprintln!(
-                        "warning: {} is set to {name:?} and this port does not resolve a \
-                         session by name, so the view below may differ from Python's. \
-                         Set {} to an id to pin one.",
-                        templedb_db::SESSION_NAME_ENV,
-                        templedb_db::SESSION_ID_ENV
-                    );
-                }
-                let visibility = match (all_sessions, published, session) {
-                    (true, _, _) => templedb_db::Visibility::All,
-                    // `--published` is the only way to ask for the
-                    // narrow view once a session resolves.
-                    (_, true, _) => templedb_db::Visibility::Published,
-                    (_, _, Some(s)) => templedb_db::Visibility::Session(s),
-                    // Python invents a session here. Its view is then
-                    // the published set anyway — a fresh session owns
-                    // nothing — so the rows agree and only the header
-                    // label differs.
-                    (_, _, None) => templedb_db::Visibility::Published,
+                // No pin: `--session` is a boolean on this command. Not
+                // resolved for `--all-sessions`, where Python does not
+                // look either, so an id that has ended is no error there.
+                let visibility = if published {
+                    templedb_db::Visibility::Published
+                } else if all_sessions {
+                    templedb_db::Visibility::All
+                } else {
+                    let session = templedb_db::resolve_session(store.as_ref(), None)?;
+                    templedb_db::Visibility::Session(session)
                 };
                 let commits =
                     templedb_db::commit_log(&store, p.id, branch.as_deref(), visibility, n)?;
 
+                // The caller's own commits, which the published view
+                // hides. Counted before anything is printed: an id that
+                // cannot be used is an error with no output.
+                let mut pending = 0;
+                if published && templedb_db::active_branch(store.as_ref(), p.id)?.is_some() {
+                    if let Some(s) = templedb_db::resolve_session(store.as_ref(), None)? {
+                        pending = templedb_db::pending_in_session(store.as_ref(), p.id, s)?;
+                    }
+                }
+
                 println!();
                 println!("Commit log for {} [{}]", p.slug, visibility.label());
-                // The advisory, which Python prints only under the
-                // published view and only when the count is non-zero.
-                // It needs a session, and when none resolved there is
-                // nothing to count: Python would have created one, and a
-                // session created a moment ago owns no commits, so the
-                // line is absent on both sides for the same reason.
-                if visibility == templedb_db::Visibility::Published {
-                    if let Some(s) = session {
-                        let pending = templedb_db::pending_in_session(store.as_ref(), p.id, s)?;
-                        if pending > 0 {
-                            println!(
-                                "  * {pending} pending commit(s) in your session \
+                if pending > 0 {
+                    println!(
+                        "  * {pending} pending commit(s) in your session \
                                  — re-run with --session to include, or `templedb publish` \
                                  to fast-forward onto shared HEAD."
-                            );
-                        }
-                    }
+                    );
                 }
                 println!();
                 if commits.is_empty() {
@@ -2770,6 +2747,23 @@ fn run(cli: Cli) -> Result<i32> {
                     println!();
                 }
             }
+            VcsCmd::Status {
+                project,
+                refresh,
+                all,
+                session,
+            } => {
+                return status_cmd::run(
+                    store.as_ref(),
+                    &status_cmd::Options {
+                        project: &project,
+                        refresh,
+                        all,
+                        session: session.as_deref(),
+                        json: cli.json,
+                    },
+                );
+            }
             VcsCmd::CommitStaged {
                 project,
                 message,
@@ -2793,27 +2787,15 @@ fn run(cli: Cli) -> Result<i32> {
                 // reader and the writer point at different databases,
                 // and a liveness claim about the wrong server is a
                 // nasty bug.
-                let session = templedb_db::resolve_session_tx(&mut tx, pin.as_deref())?;
-                let Some(session) = session else {
-                    // The documented cost of *resolve never, accept
-                    // always*. Python would guess from the process tree
-                    // and create a row rather than refuse.
-                    let scattered = match templedb_db::ignored_name(None) {
-                        Some(name) => format!(
-                            "\n{} is set to {name:?}, which this port does not resolve — \
-                             the name path creates the session when none matches. Pass the \
-                             id instead.",
-                            templedb_db::SESSION_NAME_ENV
-                        ),
-                        None => String::new(),
-                    };
+                let Some(session) = templedb_db::resolve_session_tx(&mut tx, pin.as_deref())?
+                else {
                     anyhow::bail!(
-                        "`vcs commit-staged` needs an explicit session: set {} or pass \
-                         --session <id>.\n\
-                         Staged rows belong to a session, so there is nothing to commit \
-                         without one. This port will not guess — Python resolves through \
-                         the process tree and creates a row when that fails.\n\
-                         Pick a live id from `templedb vcs session list --active`.{scattered}",
+                        "`vcs commit-staged` needs a session: set {} or {}, or pass \
+                         --session.\n\
+                         Staged rows belong to one, and this terminal has none, so there \
+                         is nothing to commit. Pick a live one from `templedb vcs session \
+                         list --active`.",
+                        templedb_db::SESSION_NAME_ENV,
                         templedb_db::SESSION_ID_ENV
                     );
                 };
@@ -2966,24 +2948,7 @@ fn run(cli: Cli) -> Result<i32> {
                 }
                 let file = file.expect("the None case returned above");
 
-                let f = match templedb_db::match_file(&store, p.id, &file)? {
-                    templedb_db::FileLookup::Found(f) => f,
-                    templedb_db::FileLookup::NotFound => {
-                        eprintln!("No file matches '{file}'");
-                        eprintln!("Use: templedb-rs file ls {project} to see available files");
-                        return Ok(1);
-                    }
-                    templedb_db::FileLookup::Ambiguous(list) => {
-                        eprintln!("Multiple files match '{file}':");
-                        for (path, score) in &list {
-                            // ● above 0.8, ○ below — Python's threshold.
-                            let marker = if *score > 0.8 { '●' } else { '○' };
-                            eprintln!("  {marker} {path}");
-                        }
-                        eprintln!("Please specify exact file name");
-                        return Ok(1);
-                    }
-                };
+                let f = resolve_file(&store, &p, &file)?;
 
                 // Which pair of texts to compare, and what to label
                 // them. The three arms are Python's three forms.
@@ -3202,7 +3167,8 @@ fn run(cli: Cli) -> Result<i32> {
                 let runs = templedb_db::check_history(
                     store.as_ref(),
                     &templedb_db::HistoryFilter {
-                        check: check.as_deref(),
+                        // Tested for truth in Python: empty is absent.
+                        check: check.as_deref().filter(|c| !c.is_empty()),
                         violated_only,
                     },
                     limit,
@@ -3298,19 +3264,10 @@ fn run(cli: Cli) -> Result<i32> {
                 // variables in both paths.
                 let author = edit_author();
                 let mut tx = writer.transaction()?;
-                // No `--session` flag, because Python has none here:
-                // the only input is `TEMPLEDB_SESSION_ID`, so the pin
-                // is `None` and the resolver reads the variable. It
-                // also checks liveness, where Python's `int()` does
-                // not — the divergence `record_intent` documents.
-                // No `ignored_name` warning, unlike `vcs log`'s, and
-                // that is the measured call rather than an omission:
-                // `TEMPLEDB_SESSION` changes nothing *on either side*
-                // here, because Python's `_current_session_id` reads
-                // `TEMPLEDB_SESSION_ID` and stops. The warning exists
-                // for the case where ignoring the name makes this port
-                // answer differently from Python, and this is not one.
-                let session = templedb_db::resolve_session_tx(&mut tx, None)?;
+                // `TEMPLEDB_SESSION_ID` and nothing else, as Python reads
+                // it here. Its `int()` does not check liveness and this
+                // does — the divergence `record_intent` documents.
+                let session = templedb_db::resolve_session_id_tx(&mut tx)?;
                 let project_id = templedb_db::resolve_project_exact(&mut tx, &project)?;
                 let created = templedb_db::create_intent(
                     &mut tx,
@@ -3346,7 +3303,9 @@ fn run(cli: Cli) -> Result<i32> {
                 // rather than `resolve_project` because the query
                 // filters on `project_id`, not on the slug — the join
                 // supplies the slug for printing.
-                let project_id = match project {
+                // Both filters are tested for truth there, so an empty
+                // name or a session 0 is no filter.
+                let project_id = match project.filter(|p| !p.is_empty()) {
                     Some(p) => Some(resolve_project_row(store.as_ref(), &p)?.id),
                     None => None,
                 };
@@ -3354,7 +3313,7 @@ fn run(cli: Cli) -> Result<i32> {
                     store.as_ref(),
                     &templedb_db::IntentFilter {
                         project_id,
-                        session_id: session,
+                        session_id: session.filter(|id| *id != 0),
                         all_statuses,
                     },
                     limit,
@@ -4247,12 +4206,8 @@ fn commit_tree(
     // every exception out of session resolution and commits anyway,
     // with `session_id IS NULL` meaning already published.
     //
-    // *Resolve never, accept always*: this port takes the id from
-    // `TEMPLEDB_SESSION_ID` or nothing, where Python guesses from the
-    // process tree and creates a row when the guess fails. No
-    // `--session` flag was invented for it, for `file rm`'s reason —
-    // the surface stays Python's, and the environment variable is the
-    // way in.
+    // No `--session` flag was invented for it, for `file rm`'s reason:
+    // the surface stays Python's, and the environment is the way in.
     let clock = templedb_db::Clock::from_env()?;
     let author = tree_commit_author();
     let mut writer = templedb_db::PgWriter::connect(&url)?;
@@ -4373,7 +4328,7 @@ fn handoff_identity() -> String {
         Ok(v) if !v.is_empty() => v,
         // SAFETY: `getppid` takes no arguments, cannot fail, and
         // touches no memory this program owns.
-        _ => format!("{}-{}", hostname(), unsafe { libc::getppid() }),
+        _ => format!("{}-{}", templedb_db::hostname(), unsafe { libc::getppid() }),
     }
 }
 
@@ -4598,37 +4553,9 @@ fn commit_author(explicit: Option<&str>) -> String {
     if let Some(a) = explicit {
         return a.to_string();
     }
-    let from_git = std::process::Command::new("git")
-        .args(["config", "user.name"])
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
     // Python's fallback is the literal string, not NULL — and the column
     // is NOT NULL, so there is nowhere else to go.
-    from_git.unwrap_or_else(|| "unknown".to_string())
-}
-
-/// `socket.gethostname()`.
-///
-/// Empty on failure rather than an error: Python raises here, but a
-/// hostname this process cannot read would fail `summary` outright over
-/// one line of one pane, and the inbox query it feeds returns zero rows
-/// for an unmatched session either way.
-fn hostname() -> String {
-    // HOST_NAME_MAX is 64 on Linux. POSIX leaves truncation unspecified
-    // when the buffer is too small — it may come back without a NUL —
-    // so the terminator is searched for rather than assumed.
-    let mut buf = [0u8; 256];
-    // SAFETY: the pointer and length describe `buf` exactly, and
-    // `gethostname` writes at most `len` bytes into it.
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
-    if rc != 0 {
-        return String::new();
-    }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).into_owned()
+    templedb_db::git_user_name().unwrap_or_else(|| "unknown".to_string())
 }
 
 /// Colour one diff line the way Python's `_colorize_diff_line` does.
@@ -5012,6 +4939,36 @@ fn resolve_project_row(
     }
 }
 
+/// Resolve a user-supplied path to one of a project's files, with the
+/// fuzzy matcher `file cat` and `vcs diff` share in Python.
+fn resolve_file(
+    store: &dyn templedb_db::Store,
+    project: &templedb_db::Project,
+    pattern: &str,
+) -> Result<templedb_db::FileRef> {
+    match templedb_db::match_file(store, project.id, pattern)? {
+        templedb_db::FileLookup::Found(f) => Ok(f),
+        templedb_db::FileLookup::NotFound => anyhow::bail!(
+            "no file matches {pattern:?} (try `templedb-rs file ls {}`)",
+            project.slug
+        ),
+        templedb_db::FileLookup::Ambiguous(list) => anyhow::bail!(
+            "{pattern:?} matches several files:{}\nUse an exact path",
+            candidates(&list)
+        ),
+    }
+}
+
+/// The ●/○ list both matchers print: ● above 0.8, Python's threshold.
+fn candidates(list: &[(String, f64)]) -> String {
+    list.iter()
+        .map(|(key, score)| {
+            let mark = if *score > 0.8 { '●' } else { '○' };
+            format!("\n  {mark} {key}")
+        })
+        .collect()
+}
+
 /// Resolve a user-supplied project name to a slug, reporting ambiguity
 /// the way the Python matcher does (● for a strong match, ○ for weak).
 /// `", ".join(xs[:3])` — the three-item preview `checkout-gc` prints.
@@ -5030,16 +4987,10 @@ fn resolve_project(store: &dyn templedb_db::Store, pattern: &str) -> Result<Stri
         ProjectLookup::NotFound => {
             anyhow::bail!("no project matches {pattern:?} (try `templedb-rs project list`)")
         }
-        ProjectLookup::Ambiguous(candidates) => {
-            let listed = candidates
-                .iter()
-                .map(|(key, score)| {
-                    let mark = if *score > 0.8 { '●' } else { '○' };
-                    format!("\n  {mark} {key}")
-                })
-                .collect::<String>();
-            anyhow::bail!("{pattern:?} matches several projects:{listed}\nUse an exact slug")
-        }
+        ProjectLookup::Ambiguous(list) => anyhow::bail!(
+            "{pattern:?} matches several projects:{}\nUse an exact slug",
+            candidates(&list)
+        ),
     }
 }
 

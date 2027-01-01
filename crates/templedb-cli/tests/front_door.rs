@@ -386,7 +386,10 @@ fn stdin_reaches_python_unread() {
     sent.extend(b"no newline at the end");
     // The second is on the list, and goes to Python only once the port
     // has tried and failed.
-    for args in [["file", "set", "beta", "x"], ["file", "cat", "beta", "no"]] {
+    for args in [
+        ["file", "set", "beta", "x"],
+        ["file", "cat", "beta", "no-such-file"],
+    ] {
         let mut child = door(&out)
             .args(args)
             .env("FAKE_STDIN", "1")
@@ -421,7 +424,7 @@ fn the_exit_status_and_the_signal_are_pythons() {
 fn a_listed_command_the_port_cannot_answer_goes_to_python_once() {
     let out = out("failed");
     let absent = out.join("absent.sqlite");
-    for path in ["no-such-file", "deleted.txt", "binary.png"] {
+    for path in ["no-such-file", ".txt", "binary.png"] {
         let got = run(door(&out).args(["file", "cat", "beta", path]));
         assert_eq!(got.stdout, b"python answered\n", "{path}");
         assert_eq!(got.stderr, b"python warned\n", "{path}");
@@ -595,13 +598,14 @@ const CASES: &[Case] = &[
     ("alph", "plain.txt", Python),
     ("no-such-project", "plain.txt", Python),
     ("", "plain.txt", Python),
-    // Paths that are not an active text file.
-    ("beta", "plain", Python),
+    // Paths that are not exact, and files that are not active text.
+    ("beta", "plain", Port),
+    ("beta", "BIG", Port),
+    ("beta", "deleted.txt", Port),
+    ("beta", "text-as-bytes", Port),
     ("beta", ".txt", Python),
     ("beta", "no-such-file", Python),
-    ("beta", "deleted.txt", Python),
     ("beta", "binary.png", Python),
-    ("beta", "text-as-bytes", Python),
     ("alpha", "plain.txt", Python),
 ];
 

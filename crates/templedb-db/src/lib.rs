@@ -217,7 +217,8 @@ pub use exit::{code_of, Coded, NOT_FOUND, NO_PATH, STALE_BASE, USAGE};
 pub use filemark::{mark_file, mark_line, EditMode, MarkOutcome};
 pub use filerm::{remove_file, rm_line, RmOutcome};
 pub use files::{
-    current_hash, list_files, read_file, tracked_files, EditModeFilter, FileEntry, TrackedFile,
+    current_hash, current_text, list_files, read_file, tracked_files, EditModeFilter, FileEntry,
+    TrackedFile,
 };
 pub use fileset::{
     check_mojibake, content_hash, line_count, mojibake_repr, mojibake_runs, project_id_exact,
@@ -280,13 +281,15 @@ pub use scan::{
 // either name.
 pub use search::{corpus_stats, search_content, search_files, FileNameHit, SearchHit};
 pub use session::{
-    ignored_name, resolve as resolve_session, resolve_strict as resolve_session_strict,
-    resolve_tx as resolve_session_tx, SessionId, SESSION_ID_ENV, SESSION_NAME_ENV,
+    git_user_name, hostname, resolve as resolve_session, resolve_id_tx as resolve_session_id_tx,
+    resolve_strict as resolve_session_strict, resolve_tx as resolve_session_tx, SessionId,
+    SESSION_ID_ENV, SESSION_NAME_ENV,
 };
 pub use source::{revisions, snapshot, snapshot_body, Revision, Snapshot, SnapshotBody};
 pub use statediff::{capture, compare, diff, DbState, TableDelta, TableState};
 pub use textsearch::CorpusStats;
-// `vcs status`'s reads with no `vcs status` above them. The third export
+// `vcs status`'s reads. The command arrived in step 103; what follows was
+// written before it. The third export
 // here that is ahead of the CLI rather than behind it, after
 // `workingstate` and `treecommit`'s decision half, and the reason is the
 // same one step 57 gave for not inventing a caller: what is missing is
@@ -311,9 +314,9 @@ pub use textsearch::CorpusStats;
 // `emit_error` wiring above it. See `status.rs`' *Why this is not the
 // command*.
 pub use status::{
-    active_merges, all_sessions_view, checkout_info, get_status, render_active_merges,
-    render_checkout_header, render_status, status_tree_mismatch, ActiveMerge, CheckoutInfo, Lists,
-    SessionGroup, Status,
+    active_merges, all_sessions_view, all_sessions_view_after, checkout_info, get_status,
+    get_status_after, render_active_merges, render_checkout_header, render_status,
+    status_tree_mismatch, ActiveMerge, CheckoutInfo, Lists, SessionGroup, Status,
 };
 pub use store::Store;
 pub use summary::{

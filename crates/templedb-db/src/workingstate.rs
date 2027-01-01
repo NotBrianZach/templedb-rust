@@ -16,7 +16,7 @@
 //! newest_mtime                  step 45   the comparison it makes
 //! detect_changes, as a plan     here
 //! detect_changes, as a write    still open
-//! vcs status, the command       still open
+//! vcs status, the command       step 103  in the CLI, from the plan
 //! ```
 //!
 //! # Why a plan, and why the plan is diffable

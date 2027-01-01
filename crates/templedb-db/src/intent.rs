@@ -134,8 +134,7 @@ pub struct IntentFilter {
     pub project_id: Option<i64>,
     /// Python's `-s` / `--session`, which is `type=int` here and a bare
     /// string on `file set` — the one place in the system the session
-    /// flag refuses a name, so `session.rs`'s *resolve never, accept
-    /// always* needs no exception for it.
+    /// flag refuses a name, so no name has to be resolved for it.
     pub session_id: Option<i64>,
     /// Python's `--all-statuses`. False means `status = 'proposed'`.
     pub all_statuses: bool,
@@ -206,6 +205,8 @@ pub fn list_intents(
     } else {
         format!("WHERE {}", clauses.join(" AND "))
     };
+    // SQLite reads a negative LIMIT as none; Postgres refuses it.
+    let limit = if limit < 0 { i64::MAX } else { limit };
     params.push(Value::from(limit));
     let sql = format!(
         "SELECT i.id, i.status, p.slug, i.file_path,

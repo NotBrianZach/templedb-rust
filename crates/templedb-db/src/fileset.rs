@@ -901,12 +901,13 @@ fn check_stage(stage: bool, session: Option<SessionId>) -> Result<()> {
         "--stage needs a session: a staged row is owned by one, and a NULL \
          `staged_by_session_id` means *unstaged* rather than staged by nobody \
          — `templedb publish` would ship nothing and report success.\n\
-         \x20 Pass --session <ID>, or set {}. Live ids: \
+         \x20 Pass --session, or set {} or {}. Live ones: \
          `templedb vcs session list --active`.\n\
          \x20 Without --stage the write still lands; it just stages nothing. \
          That is where Python differs — its auto-stage creates a session \
          rather than asking for one, which is the step this port does not \
          take.",
+        crate::SESSION_NAME_ENV,
         crate::SESSION_ID_ENV
     )
 }

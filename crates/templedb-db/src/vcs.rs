@@ -7,26 +7,9 @@
 //! `--all-sessions` shows everything; and the default shows the
 //! published set *plus the commits owned by your current session*.
 //!
-//! The default was absent from this port until 2026-10-23, because
-//! resolving "your session" goes through
-//! `VCSService.get_current_session()` — seven steps deep, and **two of
-//! them insert a row**. A read command that creates a session is the one
-//! thing this crate is built to make impossible.
-//!
-//! What closed the gap is not a reimplementation of those seven steps
-//! but a decision to port two of them: `session.rs` accepts a session
-//! the caller *named* and declines to guess otherwise. So [`commit_log`]
-//! takes the visibility explicitly, and the CLI passes
-//! [`Visibility::Session`] when a session resolved and
-//! [`Visibility::Published`] when none did — printing which view it
-//! used, exactly as the Python command does, so the output says what it
-//! is rather than leaving the reader to assume.
-//!
-//! The practical difference from Python is narrow and one-directional:
-//! with `TEMPLEDB_SESSION_ID` set, the two agree byte for byte; without
-//! it, Python invents a session (which owns no commits, so its default
-//! view *is* the published set) and this port says `published only`
-//! instead of `default view`. One header line, and the honest one.
+//! [`commit_log`] takes the visibility explicitly and the CLI resolves the
+//! session, see `session.rs`. A caller with no session yet has the
+//! default view too: Python opens one, which owns no commits.
 
 use crate::like::escape_like;
 use crate::session::SessionId;
@@ -40,8 +23,9 @@ pub enum Visibility {
     /// `session_id IS NULL`: the shared branch view.
     Published,
     /// Published, plus the commits owned by this session. Python's
-    /// default, and this port's whenever a session resolved.
-    Session(SessionId),
+    /// default. `None` is a caller with no session yet, who has no
+    /// commits of their own to add.
+    Session(Option<SessionId>),
     /// No session filter at all.
     All,
 }
@@ -147,13 +131,13 @@ pub fn commit_log(
     // declares the foreign key, so this should be unreachable —
     // reproduced rather than improved because the two are diffed.
     let visibility_clause = match visibility {
-        Visibility::Published => " AND c.session_id IS NULL",
+        Visibility::Published | Visibility::Session(None) => " AND c.session_id IS NULL",
         // `?4` and not `?3`: the parameters are positional, so the
         // session has to come after the limit rather than beside the
         // clause it belongs to. Pushed below, only when this arm is
         // taken — a `?4` with no fourth parameter is an error on both
         // backends, which is the right failure for a mismatch here.
-        Visibility::Session(_) => " AND (c.session_id IS NULL OR c.session_id = ?4)",
+        Visibility::Session(Some(_)) => " AND (c.session_id IS NULL OR c.session_id = ?4)",
         Visibility::All => "",
     };
     // `CAST(?2 AS TEXT) IS NULL` rather than `?2 IS NULL`: Postgres
@@ -175,7 +159,7 @@ pub fn commit_log(
         Value::from(branch),
         Value::from(limit),
     ];
-    if let Visibility::Session(session) = visibility {
+    if let Visibility::Session(Some(session)) = visibility {
         params.push(Value::from(session.get()));
     }
 
@@ -1285,10 +1269,10 @@ mod tests {
     #[test]
     fn the_session_view_includes_only_its_own_unpublished_commits() {
         let c = testdb::fixture();
-        let mine = commit_log(&c, 1, None, Visibility::Session(session(7)), 10).unwrap();
+        let mine = commit_log(&c, 1, None, Visibility::Session(Some(session(7))), 10).unwrap();
         assert_eq!(hashes(&mine), ["C4", "C2", "C3", "C1", "ABCD1234EFFF"]);
 
-        let theirs = commit_log(&c, 1, None, Visibility::Session(session(9)), 10).unwrap();
+        let theirs = commit_log(&c, 1, None, Visibility::Session(Some(session(9))), 10).unwrap();
         assert_eq!(hashes(&theirs), ["C4", "C2", "C1", "ABCD1234EFFF"]);
         // Which is the published view exactly, and that is the point:
         // a session owning nothing sees what everyone sees.
@@ -1304,7 +1288,7 @@ mod tests {
     #[test]
     fn the_session_view_does_not_replace_the_published_set() {
         let c = testdb::fixture();
-        let mine = commit_log(&c, 1, None, Visibility::Session(session(7)), 10).unwrap();
+        let mine = commit_log(&c, 1, None, Visibility::Session(Some(session(7))), 10).unwrap();
         assert!(mine.iter().any(|e| e.session_id == Some(7)));
         assert!(mine.iter().any(|e| e.session_id.is_none()));
     }
@@ -1314,8 +1298,14 @@ mod tests {
     #[test]
     fn each_view_prints_pythons_label() {
         assert_eq!(Visibility::Published.label(), "published only");
+        // No session yet: the default view, with nobody's own commits.
+        let fresh = Visibility::Session(None);
+        assert_eq!(fresh.label(), Visibility::Session(Some(session(7))).label());
+        let c = testdb::fixture();
+        let log = |v| hashes(&commit_log(&c, 1, None, v, 10).unwrap()).join(" ");
+        assert_eq!(log(fresh), log(Visibility::Published));
         assert_eq!(
-            Visibility::Session(session(7)).label(),
+            Visibility::Session(Some(session(7))).label(),
             "default view (published + your unpublished)"
         );
         assert_eq!(Visibility::All.label(), "all commits (no session filter)");

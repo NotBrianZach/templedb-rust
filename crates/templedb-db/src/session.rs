@@ -1,92 +1,44 @@
-//! Which VCS session a command is running in — when the caller says so,
-//! and never otherwise.
+//! Which VCS session a command is running in.
 //!
-//! # Resolve never, accept always
+//! Python's `VcsService.get_current_session()`, in its order:
 //!
-//! Python's `VcsService.get_current_session()` resolves through seven
-//! steps and **two of them insert a row**:
+//! | source | matches a live session by |
+//! |---|---|
+//! | `--session <id\|name>` | id, or name; the environment is not read |
+//! | `TEMPLEDB_SESSION_ID` | id |
+//! | `TEMPLEDB_SESSION` | author, host and name |
+//! | `os.getsid(0)`, then `os.getppid()` | author, host and pid, started within a day |
 //!
-//! | # | source | behaviour |
-//! |---|---|---|
-//! | 0 | `--session <id\|name>` | explicit pin; outranks both env vars |
-//! | 1 | `TEMPLEDB_SESSION_ID` | must name a row with `ended_at IS NULL` |
-//! | 2 | instance cache | per-process memoisation |
-//! | 3 | `TEMPLEDB_SESSION` | a declared *name*; **creates if absent** |
-//! | 4 | `os.getsid(0)` | `(author, host, sid)` started within 24 hours |
-//! | 5 | `os.getppid()` | the same lookup on the parent pid |
-//! | 6 | — | **creates** `<host>-<sid>-<short-ts>` |
+//! An id that names no live session is an error. For the other two Python
+//! **opens a session** when none matches, and this port does not:
 //!
-//! This module is steps 0 and 1, and only the non-writing halves of
-//! them. It reads `TEMPLEDB_SESSION_ID`, it accepts an explicit id, it
-//! validates liveness, and it does nothing else. With no session
-//! identified it returns `None` and every session-scoped behaviour falls
-//! back to the published view and says so.
+//! * A read ([`resolve`]) answers `None`. A session opened this moment
+//!   would own nothing, so the answer is the same and only the row Python
+//!   leaves behind is missing.
+//! * A write ([`resolve_tx`]) refuses a *name* that matches nothing,
+//!   because the caller said whose work it is. With nothing named it
+//!   answers `None` and the command decides.
 //!
-//! The argument is that the four automatic steps are all heuristics for
-//! "same human, same terminal, recently", and each one was added because
-//! the previous one fanned out — step 4 keys on the session leader
-//! rather than the parent because `x=$(templedb ...)` forks a subshell
-//! with a fresh pid, and step 3 exists because agent wrappers spawn
-//! every tool call under its own session leader anyway. A port that
-//! reimplements the heuristics inherits a tuning problem with no way to
-//! validate it: there is no byte diff for "did these two invocations
-//! agree about which session they were in".
-//!
-//! # Why not resolve read-only — steps 4 and 5 without step 6
-//!
-//! This is the obvious middle option and it is rejected explicitly,
-//! because it looks free. Doing the two pid lookups without the creating
-//! fallback finds a session when one happens to exist and finds none
-//! when it does not — so the same command, in the same terminal, answers
-//! differently depending on whether the Python implementation has run
-//! there in the last 24 hours. The behaviour would be correct,
-//! unpredictable, and impossible to test. Refusing to resolve at all is
-//! *worse* in capability and *better* in every property this port holds.
-//!
-//! # What it costs, stated plainly
-//!
-//! **`--session <name>` closes permanently**, not until later. The name
-//! path creates when absent, and a port that creates session rows has
-//! given up the read-only guarantee that the whole architecture rests
-//! on. Accepting a name that happens to resolve and refusing one that
-//! does not would be worse again: a flag that works or writes depending
-//! on data. If name support turns out to be load-bearing for how agents
-//! actually use the tool, that is an argument for revisiting the
-//! decision, not for quietly adding the write.
-//!
-//! # The shape, which is the clock's
-//!
-//! One function, called at the CLI entry point, returning an
-//! `Option<SessionId>` that is threaded in as an argument. Identical to
-//! [`Clock`](crate::Clock): the instant and the identity are resolved
-//! once at the edge and passed down, never read ambiently from a query
-//! module. The write-path design document asks for exactly that shape
-//! for a different reason — session *creation* inside a transaction
-//! committed the caller's transaction out from under it, so a later
-//! per-file failure left a commit row with no file states. This port
-//! cannot hit that bug because it never creates, but resolving before
-//! the transaction opens is the same rule and costs nothing.
+//! `CheckoutRepository.current_session_id()` is a different function,
+//! with no author, host or pid in it: [`crate::current_checkout_session`].
 
+use crate::clock::{julian_day_ms, timestamp_of_ms, Clock};
+use crate::dialect::Dialect;
 use crate::store::Store;
 use crate::value::Value;
 use anyhow::{bail, Context, Result};
 use std::fmt;
 
-/// The variable naming a session by id. Explicit, validated, read-only —
-/// and so the one this port honours.
+/// The variable naming a session by id.
 pub const SESSION_ID_ENV: &str = "TEMPLEDB_SESSION_ID";
 
-/// The variable naming a session by *name*, which this port does not
-/// resolve because resolving it creates. See [`ignored_name`].
+/// The variable naming a session by name. Every agent shell sets it.
 pub const SESSION_NAME_ENV: &str = "TEMPLEDB_SESSION";
 
 /// A `vcs_sessions.id` that was live when it was resolved.
 ///
-/// A newtype rather than a bare `i64` because the whole point of this
-/// module is that the number came from somewhere specific: an
-/// `Option<SessionId>` in a signature says "the caller may have named a
-/// live session", where `Option<i64>` says nothing at all and invites a
-/// call site to pass a pid.
+/// There is no public constructor, so holding one means a function here
+/// or [`crate::current_checkout_session`] found the live row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionId(i64);
 
@@ -98,22 +50,6 @@ impl SessionId {
 
     /// An id this crate has just confirmed names a row with
     /// `ended_at IS NULL`.
-    ///
-    /// There is deliberately no *public* constructor, and this one is
-    /// `pub(crate)` for the same reason the type exists: outside this
-    /// crate the only way to hold a `SessionId` is to have had one
-    /// handed back by a function that checked liveness, so the type
-    /// carries a fact — *this id named a live row* — rather than merely
-    /// a number. `vcs log`'s session view and the pending count both
-    /// take one, and neither should be reachable with a pid or a
-    /// `vcs_commits.session_id` read back out of a row.
-    ///
-    /// Two call sites, both of which run the check immediately above
-    /// the call: [`lookup`] here, and
-    /// [`current_checkout_session`](crate::current_checkout_session),
-    /// which reproduces a *different* Python function with the same
-    /// liveness requirement and a weaker refusal — see its note on why
-    /// it reads the name variable this module declines.
     pub(crate) const fn from_live_row(id: i64) -> Self {
         SessionId(id)
     }
@@ -131,149 +67,265 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// Where an explicit session came from, so the refusals can name it.
-///
-/// Python prints the same two strings for the same reason — a message
-/// that says `TEMPLEDB_SESSION_ID=1163 references no live session` tells
-/// the caller which of the two things to go and change, and one that
-/// says only "no live session" does not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    Flag,
-    Env,
+/// What the caller asked for, before any database is consulted. The
+/// string is where it came from, so a refusal can name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    Id(&'static str, i64),
+    Name(&'static str, String),
+    /// Nothing was named: the session of this terminal, if it has one.
+    Terminal,
 }
 
-impl Origin {
-    fn label(self) -> &'static str {
-        match self {
-            Origin::Flag => "--session",
-            Origin::Env => SESSION_ID_ENV,
+/// Python's precedence and parsing. All three are stripped, and an empty
+/// value is an unset one.
+///
+/// The flag is an id when `isdigit()` and a name otherwise, where the
+/// variable goes through `int()`. So `--session -5` is a name and
+/// `TEMPLEDB_SESSION_ID=-5` an id that matches no row. `isdigit()` is
+/// also true of non-ASCII digits, which are a name here.
+fn asked(pin: Option<&str>, id: Option<&str>, name: Option<&str>) -> Result<Asked> {
+    if let Some(flag) = stripped(pin) {
+        if !flag.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(Asked::Name("--session", flag.to_string()));
         }
+        return Ok(Asked::Id("--session", integer("--session", flag)?));
+    }
+    if let Some(id) = stripped(id) {
+        return Ok(Asked::Id(SESSION_ID_ENV, integer(SESSION_ID_ENV, id)?));
+    }
+    Ok(match stripped(name) {
+        Some(name) => Asked::Name(SESSION_NAME_ENV, name.to_string()),
+        None => Asked::Terminal,
+    })
+}
+
+/// `str.strip()`, whose whitespace includes four separators Rust's does
+/// not, and `None` for what is left empty.
+fn stripped(value: Option<&str>) -> Option<&str> {
+    value
+        .map(|v| v.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)))
+        .filter(|v| !v.is_empty())
+}
+
+/// The message is Python's, byte for byte, except for its rare quoting
+/// of a value that itself holds a single quote.
+fn integer(origin: &str, raw: &str) -> Result<i64> {
+    raw.parse()
+        .map_err(|_| anyhow::anyhow!("{origin} must be an integer, got '{raw}'"))
+}
+
+/// Who is asking: what Python compares a session's row with.
+struct Caller {
+    author: String,
+    host: String,
+    /// The session leader, and the parent. The same for every command in
+    /// one terminal, and for one inside `$(...)`.
+    pids: [i64; 2],
+    /// A terminal's session is only its own for a day: pids are reused.
+    since: String,
+}
+
+impl Caller {
+    fn here() -> Result<Caller> {
+        let now = Clock::from_env()?.now_timestamp();
+        let now = julian_day_ms(&now).context("the clock's own timestamp")?;
+        // SAFETY: neither takes a pointer. `getsid` returns -1 on
+        // failure, which matches no row, and the parent is tried next.
+        let pids = unsafe { [libc::getsid(0), libc::getppid()] };
+        Ok(Caller {
+            author: author()?,
+            host: hostname(),
+            pids: pids.map(i64::from),
+            since: timestamp_of_ms(now - 86_400_000),
+        })
     }
 }
 
-/// What the caller asked for, before any database is consulted.
-///
-/// Split out from [`resolve`] so the precedence and the parsing can be
-/// tested without a store — which is the same reason the placeholder
-/// rewriting and the `Value` getters are separable. The lookup is one
-/// query; everything interesting about this module is in here.
-fn requested(pin: Option<&str>, env: Option<&str>) -> Result<Option<(Origin, i64)>> {
-    // An explicit `--session` outranks the environment, and when it is
-    // set the environment is not consulted at all — Python's precedence
-    // exactly, and for Python's stated reason: a stray
-    // `TEMPLEDB_SESSION_ID` in a wrapper must not shadow what the
-    // caller typed.
-    //
-    // Both are trimmed, and an empty value is treated as unset. Python
-    // calls `.strip()` on the env vars and tests the result for truth,
-    // so `TEMPLEDB_SESSION_ID=` and `TEMPLEDB_SESSION_ID='  '` both
-    // fall through there; the same reading `conn.rs` gives an empty
-    // `TEMPLEDB_PATH`.
-    let (origin, raw) = match pin.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => (Origin::Flag, p),
-        None => match env.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(v) => (Origin::Env, v),
-            None => return Ok(None),
-        },
-    };
-
-    // The two origins parse differently, and that is Python's doing.
-    //
-    // The flag is classified with `override.isdigit()`: digits mean an
-    // id and **anything else means a name**, which is the creating path.
-    // So `--session my-agent` is not a malformed id over there, it is a
-    // different feature — and the one feature this port declines. It
-    // has to be refused by name rather than handed to a parser, or the
-    // message would read as "that is not a number" when the real answer
-    // is "names are not supported here".
-    //
-    // The variable is parsed with `int()`, which accepts a sign. So
-    // `TEMPLEDB_SESSION_ID=-5` is a well-formed id over there that
-    // matches no row, where `--session -5` is a *name*. Reproduced
-    // rather than tidied, because a script that sets the variable gets
-    // the same answer from both implementations.
-    if origin == Origin::Flag && !raw.bytes().all(|b| b.is_ascii_digit()) {
-        bail!(
-            "--session takes a session id, not a name: {raw:?}\n\
-             Resolving a name is a write in the Python implementation — it \
-             creates the session when none matches — so this port does not \
-             accept one. Pass an id from `templedb vcs session list --active`."
-        );
+/// `VcsService._resolve_author`: `TEMPLEDB_AUTHOR`, then git, then the
+/// word `unknown`.
+fn author() -> Result<String> {
+    let named = variable("TEMPLEDB_AUTHOR")?;
+    if let Some(named) = stripped(named.as_deref()) {
+        return Ok(named.to_string());
     }
-
-    // Python's `.isdigit()` is true for non-ASCII digits too, so
-    // `--session ١٢` reaches its `int()` and resolves to 12. Not
-    // reproduced: the refusal above catches it and says names are not
-    // accepted, which is the wrong reason for the right answer on an
-    // input no caller has ever typed. Likewise `int("1_0")` is 10 in
-    // Python and an error here.
-    //
-    // Single quotes rather than `{raw:?}`, so this message is
-    // byte-identical to Python's on stderr. Python formats with `!r`,
-    // and `repr` of a `str` single-quotes it — switching to double
-    // quotes only when the value itself contains a single quote, which
-    // is not reproduced. The README's position is that error messages
-    // are the port's own and are not diffed; this one is free, reachable
-    // by a script that exports a typo, and worth having identical.
-    let id = raw
-        .parse::<i64>()
-        .map_err(|_| anyhow::anyhow!("{} must be an integer, got '{raw}'", origin.label()))?;
-
-    Ok(Some((origin, id)))
+    Ok(git_user_name().unwrap_or_else(|| "unknown".to_string()))
 }
 
-/// The session the caller named, if they named one.
-///
-/// `Ok(None)` is the ordinary case and means "no session identified" —
-/// not an error, and not a reason to guess. `Err` means the caller named
-/// one that cannot be used, which is a different thing and must not be
-/// silently downgraded to `None`: a pinned session that has ended is a
-/// stale wrapper or a script holding a dead id, and answering from the
-/// published view instead would hide it.
-///
-/// Exit status for both refusals is [`USAGE`](crate::USAGE), which is
-/// Python's: its `ValidationError` and `ResourceNotFoundError` both
-/// leave the CLI decorator as `return 1`. Verified at the command line —
-/// a bogus `TEMPLEDB_SESSION_ID` makes `templedb vcs log` exit 1 with
-/// empty stdout.
-pub fn resolve(store: &dyn Store, pin: Option<&str>) -> Result<Option<SessionId>> {
-    let env = std::env::var(SESSION_ID_ENV).ok();
-    let Some((origin, id)) = requested(pin, env.as_deref())? else {
-        return Ok(None);
-    };
-    lookup(store, origin, id)
+/// `git config user.name`, or `None` when there is no git or no name.
+pub fn git_user_name() -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["config", "user.name"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?;
+    stripped(Some(&name)).map(str::to_string)
 }
 
-/// The liveness check, which is the whole database half of this module.
+/// `socket.gethostname()`, or empty where Python would raise.
+pub fn hostname() -> String {
+    // HOST_NAME_MAX is 64 on Linux. A name that did not fit may come
+    // back without a NUL, so the end is searched for.
+    let mut buf = [0u8; 256];
+    // SAFETY: the pointer and length describe `buf` exactly.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
+    if rc != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+/// A variable, with a value that is not text refused: ignoring it would
+/// answer for a different session.
+fn variable(name: &str) -> Result<Option<String>> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(raw)) => bail!("{name} is not text: {raw:?}"),
+    }
+}
+
+/// [`asked`], of this process.
+fn asked_here(pin: Option<&str>) -> Result<Asked> {
+    let id = variable(SESSION_ID_ENV)?;
+    let name = variable(SESSION_NAME_ENV)?;
+    asked(pin, id.as_deref(), name.as_deref())
+}
+
+/// Run one lookup of a session's id. The two kinds of connection differ
+/// in this and nothing else.
+type Lookup<'a> = dyn FnMut(&str, &[Value]) -> Result<Option<i64>> + 'a;
+
+/// The live session that was asked for, if there is one.
 ///
-/// `ended_at IS NULL` is the point, and it is load-bearing rather than
-/// decorative. Python's lookup accepted an ended session until
-/// 2026-10-07, contradicting both its own error message and
-/// `CheckoutRepository.current_session_id()`, which had always required
-/// liveness. The split let staging adopt a dead session that
-/// checkout-role resolution then refused — one of the ways "ending a
-/// session strands the next publish" showed up.
-fn lookup(store: &dyn Store, origin: Origin, id: i64) -> Result<Option<SessionId>> {
-    let rows = store
-        .query(
+/// The newest of several, by id. `caller` is asked only when it is
+/// needed, because it runs git.
+fn find(
+    asked: &Asked,
+    caller: &dyn Fn() -> Result<Caller>,
+    lookup: &mut Lookup,
+) -> Result<Option<SessionId>> {
+    let found = match asked {
+        Asked::Id(_, id) => lookup(
             "SELECT id FROM vcs_sessions WHERE id = ?1 AND ended_at IS NULL",
-            &[Value::from(id)],
-        )
-        .context("looking up the pinned session")?;
+            &[Value::from(*id)],
+        )?,
+        Asked::Name(_, name) => {
+            let caller = caller()?;
+            lookup(
+                "SELECT id FROM vcs_sessions
+                  WHERE ended_at IS NULL AND author = ?1 AND host = ?2 AND name = ?3
+                  ORDER BY id DESC LIMIT 1",
+                &[
+                    Value::from(caller.author),
+                    Value::from(caller.host),
+                    Value::from(name.as_str()),
+                ],
+            )?
+        }
+        Asked::Terminal => {
+            let caller = caller()?;
+            let mut found = None;
+            for pid in caller.pids {
+                found = lookup(
+                    "SELECT id FROM vcs_sessions
+                      WHERE ended_at IS NULL AND author = ?1 AND host = ?2 AND pid = ?3
+                        AND started_at > ?4
+                      ORDER BY id DESC LIMIT 1",
+                    &[
+                        Value::from(caller.author.as_str()),
+                        Value::from(caller.host.as_str()),
+                        Value::from(pid),
+                        Value::from(caller.since.as_str()),
+                    ],
+                )?;
+                if found.is_some() {
+                    break;
+                }
+            }
+            found
+        }
+    };
+    Ok(found.map(SessionId))
+}
 
-    match rows.first() {
-        Some(row) => Ok(Some(SessionId(row.get_i64(0)?))),
-        // Python's message, and then this port's own second line. The
-        // Python one carries the same guidance as a `solution=` keyword
-        // its CLI never prints, which is a hint written and then thrown
-        // away.
-        None => bail!(
-            "{}={id} references no live session\n\
-             Pick a live id from `templedb vcs session list --active`, or \
-             unset it to read the published view.",
-            origin.label()
+/// The caller's session, for a read.
+///
+/// `None` means there is none yet, so nothing is staged or committed in
+/// it. `Err` is an id that names no live session, with Python's exit
+/// status 1 and the first line of its message.
+pub fn resolve(store: &dyn Store, pin: Option<&str>) -> Result<Option<SessionId>> {
+    resolve_as(store, &asked_here(pin)?, &Caller::here)
+}
+
+fn resolve_as(
+    store: &dyn Store,
+    asked: &Asked,
+    caller: &dyn Fn() -> Result<Caller>,
+) -> Result<Option<SessionId>> {
+    let found = find(asked, caller, &mut |sql, params| {
+        let row = store
+            .query_opt(sql, params)
+            .context("looking up the session")?;
+        row.map(|r| r.get_i64(0)).transpose()
+    })?;
+    match (found, asked) {
+        (None, Asked::Id(origin, id)) => bail!(
+            "{origin}={id} references no live session\n\
+             Pick a live id from `templedb vcs session list --active`, or unset it."
         ),
+        _ => Ok(found),
+    }
+}
+
+/// The caller's session, for a write: looked up in the write target and
+/// inside its transaction, so the liveness checked is that of the row the
+/// write will name.
+pub fn resolve_tx(
+    tx: &mut postgres::Transaction<'_>,
+    pin: Option<&str>,
+) -> Result<Option<SessionId>> {
+    resolve_tx_as(tx, &asked_here(pin)?, &Caller::here)
+}
+
+/// [`resolve_tx`] from `TEMPLEDB_SESSION_ID` alone, which is all that
+/// Python's `intent create` reads.
+pub fn resolve_id_tx(tx: &mut postgres::Transaction<'_>) -> Result<Option<SessionId>> {
+    match asked(None, variable(SESSION_ID_ENV)?.as_deref(), None)? {
+        Asked::Terminal => Ok(None),
+        id => resolve_tx_as(tx, &id, &Caller::here),
+    }
+}
+
+fn resolve_tx_as(
+    tx: &mut postgres::Transaction<'_>,
+    asked: &Asked,
+    caller: &dyn Fn() -> Result<Caller>,
+) -> Result<Option<SessionId>> {
+    let found = find(asked, caller, &mut |sql, params| {
+        let params: Vec<&(dyn postgres::types::ToSql + Sync)> = params
+            .iter()
+            .map(|v| v as &(dyn postgres::types::ToSql + Sync))
+            .collect();
+        let row = tx
+            .query_opt(&Dialect::Postgres.bind(sql)?, &params)
+            .context("looking up the session in the write target")?;
+        Ok(row.map(|r| r.get(0)))
+    })?;
+    match (found, asked) {
+        (None, Asked::Id(origin, id)) => bail!(
+            "{origin}={id} references no live session in the write target\n\
+             Pick a live id from `templedb vcs session list --active`. Unsetting \
+             it is not the same as fixing it: what a write with no session does \
+             depends on the write."
+        ),
+        (None, Asked::Name(origin, name)) => bail!(
+            "{origin}={name} names no live session of yours in the write target\n\
+             Python would open one here and this port does not yet. Start it with \
+             `templedb vcs session start --name <name>`. Nothing has been written."
+        ),
+        _ => Ok(found),
     }
 }
 
@@ -283,16 +335,12 @@ fn lookup(store: &dyn Store, origin: Origin, id: i64) -> Result<Option<SessionId
 /// --staged` grew on 2026-12-03 and is so far its only caller. Distinct
 /// from [`resolve`] in two ways that both matter:
 ///
-/// * **It takes a name as well as an id.** `resolve` reads
-///   `TEMPLEDB_SESSION_ID` and the `--session` of the *write* commands,
-///   both of which are numeric by contract; this takes whatever the
-///   caller typed. A value of all ASCII digits is an id and anything
-///   else is a name, which is Python's branch and not a guess.
+/// * **A name is anybody's.** It is matched without the author and the
+///   host, and the newest by `started_at` wins.
 /// * **It cannot return `None`.** `resolve` answers "no session was
 ///   named", because for its callers that is a legitimate state. Here
 ///   the caller named one, so the only two answers are a live id and a
-///   refusal — this port's *resolve never, accept always* rule, and
-///   Python's too: the docstring says "never creating one" and the
+///   refusal, which is Python's rule too: the docstring says "never creating one" and the
 ///   reason it gives is that a typo would otherwise open a junk session
 ///   and then report "No staged changes" about a session a millisecond
 ///   old.
@@ -380,256 +428,128 @@ pub fn resolve_strict(store: &dyn Store, value: &str) -> Result<SessionId> {
     }
 }
 
-/// [`resolve`], against a write transaction rather than a [`Store`].
-///
-/// The writer owns a `postgres::Client` outside the `Store` trait —
-/// `mirror`'s precedent, and the reason `Store` can still promise that a
-/// `&dyn Store` cannot write — so a command that writes cannot reach the
-/// resolver above. Two entry points over one shared [`requested`] rather
-/// than two resolvers: the precedence and the parsing are the part worth
-/// having in one place, and the lookup is a single statement either way.
-///
-/// Resolving against the write target is the point, not an artefact.
-/// `file set` writes the scratch database and the readers point at the
-/// parity one, so a session validated against the reader's database and
-/// then stamped into the writer's would be a liveness claim about the
-/// wrong server — the same bug the exact-slug resolution exists to
-/// avoid, one column over.
-pub fn resolve_tx(
-    tx: &mut postgres::Transaction<'_>,
-    pin: Option<&str>,
-) -> Result<Option<SessionId>> {
-    let env = std::env::var(SESSION_ID_ENV).ok();
-    let Some((origin, id)) = requested(pin, env.as_deref())? else {
-        return Ok(None);
-    };
-    let row = tx
-        .query_opt(
-            "SELECT id FROM vcs_sessions WHERE id = $1 AND ended_at IS NULL",
-            &[&id],
-        )
-        .context("looking up the pinned session in the write target")?;
-    match row {
-        Some(row) => Ok(Some(SessionId(row.get(0)))),
-        // The second line said "or unset it to record the intent with
-        // no session" until 2026-11-18, and `file rm` made it wrong.
-        // That advice was true of both callers this message had — a
-        // `file set` and an `intent create` with no session both
-        // proceed — and `file rm` refuses outright, because its entire
-        // effect is a row a session has to own. So the clause is
-        // generic now rather than re-specialised per caller, for
-        // `resolve_project_exact`'s stated reason: a refusal from one
-        // command that explains itself in another command's terms is
-        // worse than a refusal that explains less.
-        None => bail!(
-            "{}={id} references no live session in the write target\n\
-             Pick a live id from `templedb vcs session list --active`. Unsetting \
-             it is not the same as fixing it: what a write with no session does \
-             depends on the write.",
-            origin.label()
-        ),
-    }
-}
-
-/// `TEMPLEDB_SESSION`, when it is set and would have decided the answer.
-///
-/// This is the variable an agent wrapper exports, so a port running
-/// under an agent will routinely see it — and will ignore it, because
-/// the name path creates. Ignoring a variable that changes the answer is
-/// the failure mode worth being loud about, so the CLI prints a warning.
-///
-/// A warning rather than a refusal, which was the open question. Erroring
-/// would be loud and correct and would make this port unusable in
-/// exactly the environment it is developed in; a warning says the same
-/// thing without that. The cost is that it is one line on stderr, which
-/// is easy to miss — accepted, because the alternative was measured
-/// against the one caller that exists.
-///
-/// Returns `None` when a session *was* explicitly named, because then
-/// Python ignores the variable too: steps 0 and 1 both outrank step 3,
-/// so the two implementations agree and there is nothing to warn about.
-/// Warning anyway would train the reader to ignore the warning.
-pub fn ignored_name(resolved: Option<SessionId>) -> Option<String> {
-    if resolved.is_some() {
-        return None;
-    }
-    std::env::var(SESSION_NAME_ENV)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The fixture's live session. `lookup` is exercised through the
-    /// store; `requested` is pure and tested without one.
-    const LIVE: i64 = 7;
-    const ENDED: i64 = 8;
-
-    #[test]
-    fn nothing_named_is_not_an_error() {
-        assert_eq!(requested(None, None).unwrap(), None);
+    /// The fixture's sessions, `testdb.rs`: 7, 9 and 10 are live, 8 and
+    /// 11 have ended, and 10 is `alpha-work` of `ann` on `here`.
+    fn ann() -> Result<Caller> {
+        caller("ann", "here", [0, 0])
     }
 
-    /// An exported-but-empty variable falls back, because Python's
-    /// `.strip()` and truth test treat `''` as unset. Whitespace too.
-    #[test]
-    fn an_empty_or_blank_value_reads_as_unset() {
-        assert_eq!(requested(None, Some("")).unwrap(), None);
-        assert_eq!(requested(None, Some("   ")).unwrap(), None);
-        assert_eq!(requested(Some(""), Some("")).unwrap(), None);
-        // And a blank *flag* falls through to the variable rather than
-        // refusing, which is what "an empty value is unset" has to mean
-        // to be one rule.
-        assert_eq!(
-            requested(Some("  "), Some("12")).unwrap(),
-            Some((Origin::Env, 12))
-        );
+    fn caller(author: &str, host: &str, pids: [i64; 2]) -> Result<Caller> {
+        Ok(Caller {
+            author: author.to_string(),
+            host: host.to_string(),
+            pids,
+            since: "2026-10-03 12:00:00".to_string(),
+        })
+    }
+
+    fn nobody() -> Result<Caller> {
+        panic!("an id does not need to know who is asking")
+    }
+
+    fn name(name: &str) -> Asked {
+        Asked::Name(SESSION_NAME_ENV, name.to_string())
     }
 
     #[test]
-    fn the_variable_is_read_when_no_flag_is_given() {
-        assert_eq!(
-            requested(None, Some("1163")).unwrap(),
-            Some((Origin::Env, 1163))
-        );
-        // Surrounding whitespace is stripped, as Python's is.
-        assert_eq!(
-            requested(None, Some(" 1163 ")).unwrap(),
-            Some((Origin::Env, 1163))
-        );
+    fn the_flag_then_the_id_then_the_name_then_the_terminal() {
+        let (a, b, c) = (Some("55"), Some("1163"), Some("agent"));
+        let id = |origin, id| Asked::Id(origin, id);
+        assert_eq!(asked(a, b, c).unwrap(), id("--session", 55));
+        assert_eq!(asked(None, b, c).unwrap(), id(SESSION_ID_ENV, 1163));
+        assert_eq!(asked(None, None, c).unwrap(), name("agent"));
+        assert_eq!(asked(None, None, None).unwrap(), Asked::Terminal);
+        // A flag hides the environment even when that is unusable.
+        assert_eq!(asked(a, Some("x"), None).unwrap(), id("--session", 55));
     }
 
-    /// Python's precedence: when the flag is set the environment is not
-    /// consulted at all, so a stray variable in a wrapper cannot shadow
-    /// what the caller typed.
+    /// Python strips all three and tests the result for truth.
     #[test]
-    fn the_flag_outranks_the_variable() {
-        assert_eq!(
-            requested(Some("55"), Some("1163")).unwrap(),
-            Some((Origin::Flag, 55))
-        );
-    }
-
-    /// The one capability that closes permanently. The message has to
-    /// say *names are not accepted* rather than "that is not a number",
-    /// because over there it is a different feature and not a typo.
-    #[test]
-    fn a_flag_naming_a_name_is_refused_as_a_name() {
-        let err = requested(Some("my-agent"), None).unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("not a name"), "{msg}");
-        assert!(msg.contains("my-agent"), "{msg}");
-        // Not the integer-parse message, which would be the wrong
-        // diagnosis.
-        assert!(!msg.contains("must be an integer"), "{msg}");
-    }
-
-    /// `--session -5` is a *name* to Python (`"-5".isdigit()` is false),
-    /// so it goes down the creating path there and is refused here.
-    /// `TEMPLEDB_SESSION_ID=-5` is a well-formed id to Python's `int()`
-    /// and therefore here too — it simply matches no row. The asymmetry
-    /// is reproduced rather than tidied.
-    #[test]
-    fn a_sign_means_different_things_to_the_flag_and_the_variable() {
-        assert!(requested(Some("-5"), None).is_err());
-        assert_eq!(
-            requested(None, Some("-5")).unwrap(),
-            Some((Origin::Env, -5))
-        );
-    }
-
-    /// Python's own wording, because this one is reachable by a script
-    /// that exports a typo and the information is the same.
-    #[test]
-    fn a_non_integer_variable_is_a_parse_error_naming_the_variable() {
-        let err = requested(None, Some("notanint")).unwrap_err();
-        let msg = format!("{err}");
-        // Byte-identical to Python's, single quotes included — verified
-        // at the command line against `templedb vcs log`. Asserted whole
-        // rather than by `contains`, because the agreement is the point.
-        assert_eq!(
-            msg,
-            "TEMPLEDB_SESSION_ID must be an integer, got 'notanint'"
-        );
-    }
-
-    #[test]
-    fn a_live_session_resolves_to_its_id() {
-        let c = crate::testdb::fixture();
-        let got = lookup(&c, Origin::Env, LIVE).unwrap();
-        assert_eq!(got, Some(SessionId(LIVE)));
-        assert_eq!(got.unwrap().get(), LIVE);
-    }
-
-    /// The 2026-10-07 fix, from the other side: an ended session is not
-    /// a session. Without `ended_at IS NULL` this returns `Some` and
-    /// every session-scoped read answers from a dead identity.
-    #[test]
-    fn an_ended_session_is_refused_rather_than_accepted() {
-        let c = crate::testdb::fixture();
-        let err = lookup(&c, Origin::Env, ENDED).unwrap_err();
-        assert!(
-            format!("{err}").contains("references no live session"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn an_unknown_id_is_refused_and_the_message_names_its_origin() {
-        let c = crate::testdb::fixture();
-        for (origin, expected) in [
-            (Origin::Env, "TEMPLEDB_SESSION_ID=99999 references"),
-            (Origin::Flag, "--session=99999 references"),
-        ] {
-            let err = lookup(&c, origin, 99999).unwrap_err();
-            assert!(format!("{err}").starts_with(expected), "{err}");
+    fn a_blank_value_reads_as_unset() {
+        for blank in ["", "   ", "\t\n", "\x1c\x1f"] {
+            let blank = Some(blank);
+            assert_eq!(asked(blank, blank, blank).unwrap(), Asked::Terminal);
+            assert_eq!(asked(blank, blank, Some(" n ")).unwrap(), name("n"));
+            assert_eq!(
+                asked(blank, Some(" 12 "), Some("n")).unwrap(),
+                Asked::Id(SESSION_ID_ENV, 12)
+            );
         }
     }
 
-    /// A refusal is not a decline. `None` means "nobody named a
-    /// session"; a pinned id that has ended has to stay an error, or a
-    /// stale wrapper silently reads the published view and looks right.
+    /// `"-5".isdigit()` is false and `int("-5")` is not an error.
     #[test]
-    fn a_dead_pin_is_an_error_and_not_a_fallback_to_none() {
-        let c = crate::testdb::fixture();
-        assert!(lookup(&c, Origin::Env, ENDED).is_err());
-        assert_eq!(lookup(&c, Origin::Env, LIVE).unwrap(), Some(SessionId(7)));
-    }
-
-    /// Both refusals exit 1, which is Python's: its `ValidationError`
-    /// and `ResourceNotFoundError` both leave the CLI decorator as
-    /// `return 1`. No `Coded` anywhere in this module, so this is a
-    /// statement about what *not* having one buys.
-    #[test]
-    fn every_refusal_exits_one() {
-        let c = crate::testdb::fixture();
+    fn a_sign_means_different_things_to_the_flag_and_the_variable() {
         assert_eq!(
-            crate::code_of(&lookup(&c, Origin::Env, ENDED).unwrap_err()),
-            crate::USAGE
+            asked(Some("-5"), None, None).unwrap(),
+            Asked::Name("--session", "-5".to_string())
         );
         assert_eq!(
-            crate::code_of(&requested(Some("my-agent"), None).unwrap_err()),
-            crate::USAGE
-        );
-        assert_eq!(
-            crate::code_of(&requested(None, Some("x")).unwrap_err()),
-            crate::USAGE
+            asked(None, Some("-5"), None).unwrap(),
+            Asked::Id(SESSION_ID_ENV, -5)
         );
     }
 
-    /// The warning is for the case where Python would have used the
-    /// name and this port will not. When an id *was* resolved, Python
-    /// ignores the name too, so there is no disagreement to report.
+    /// Python's own wording, compared whole. The name is not a fallback
+    /// for an id that is not a number.
     #[test]
-    fn the_name_variable_is_only_worth_warning_about_when_nothing_was_pinned() {
-        // Cannot set the environment from a test without racing every
-        // other test in the binary, so the branch that reads it is
-        // covered by the guard clause alone — which is the half with the
-        // reasoning in it.
-        assert_eq!(ignored_name(Some(SessionId(7))), None);
+    fn a_non_integer_variable_is_an_error_naming_the_variable() {
+        let err = asked(None, Some("notanint"), Some("agent")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "TEMPLEDB_SESSION_ID must be an integer, got 'notanint'"
+        );
+        assert_eq!(crate::code_of(&err), crate::USAGE);
+    }
+
+    #[test]
+    fn an_id_has_to_be_live() {
+        let c = crate::testdb::fixture();
+        for origin in ["--session", SESSION_ID_ENV] {
+            let live = resolve_as(&c, &Asked::Id(origin, 7), &nobody).unwrap();
+            assert_eq!(live, Some(SessionId(7)));
+            for id in [8, 99999] {
+                let err = resolve_as(&c, &Asked::Id(origin, id), &nobody).unwrap_err();
+                let start = format!("{origin}={id} references no live session\n");
+                assert!(err.to_string().starts_with(&start), "{err}");
+                assert_eq!(crate::code_of(&err), crate::USAGE);
+            }
+        }
+    }
+
+    /// Two people, or two machines, may use one name.
+    #[test]
+    fn a_name_is_the_callers_own_live_session() {
+        let c = crate::testdb::fixture();
+        let find = |n: &str, who: &dyn Fn() -> Result<Caller>| {
+            resolve_as(&c, &name(n), who).unwrap().map(SessionId::get)
+        };
+        assert_eq!(find("alpha-work", &ann), Some(10));
+        assert_eq!(find("finished", &ann), None);
+        assert_eq!(find("no-such-name", &ann), None);
+        assert_eq!(find("alpha-work", &|| caller("bob", "here", [0, 0])), None);
+        assert_eq!(find("alpha-work", &|| caller("ann", "there", [0, 0])), None);
+    }
+
+    /// 9 has pid 900 and is older than `since`; 10 has 1000; the ended 11
+    /// has 1100.
+    #[test]
+    fn a_terminal_is_its_leaders_session_and_then_its_parents() {
+        let c = crate::testdb::fixture();
+        let find = |pids| {
+            resolve_as(&c, &Asked::Terminal, &|| caller("ann", "here", pids))
+                .unwrap()
+                .map(SessionId::get)
+        };
+        assert_eq!(find([1000, 1]), Some(10));
+        assert_eq!(find([1, 1000]), Some(10));
+        assert_eq!(find([1, 2]), None);
+        assert_eq!(find([1100, 1100]), None, "ended");
+        assert_eq!(find([900, 900]), None, "started over a day ago");
     }
 
     /// `resolve_strict` takes an id or a live name, and liveness is the

@@ -612,26 +612,9 @@ pub fn live_sessions(store: &dyn Store, ids: &[i64]) -> Result<Vec<i64>> {
 /// The session this process is in, for resolution only — Python's
 /// `CheckoutRepository.current_session_id`.
 ///
-/// # Why this reads `TEMPLEDB_SESSION` where [`crate::session`] refuses
-///
-/// `session.rs` declines the name variable on the grounds that
-/// resolving it *creates*: `VcsService.get_current_session` inserts a
-/// row for a name it does not find, and a port that creates session
-/// rows has given up the read-only guarantee the architecture rests on.
-///
-/// This is a different Python function with an overlapping job and no
-/// such side effect. Its docstring says so outright — "Deliberately NOT
-/// `VCSService.get_current_session`, which creates a session when none
-/// exists. Resolving a path must not have the side effect of opening a
-/// session" — and its body is two `SELECT`s. So the name is resolvable
-/// here, read-only, and declining it would make this port probe a
-/// different directory from Python for any caller using the name
-/// variable, which the agent wrapper this is usually run under does
-/// export.
-///
-/// The two are not in tension: `session.rs` refuses a *write*, and this
-/// accepts a *read*. Stated because the two functions are one grep
-/// apart and the next reader will find the other one first.
+/// Not [`crate::session`]'s question, though the two overlap: this one
+/// matches a name whoever's it is, ignores an id it cannot use, and never
+/// looks at the terminal. Both are Python's, one function each.
 pub fn current_session(
     store: &dyn Store,
     env: &dyn Fn(&str) -> Option<String>,

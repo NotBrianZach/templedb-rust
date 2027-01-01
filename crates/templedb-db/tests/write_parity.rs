@@ -1551,6 +1551,45 @@ fn a_refused_write_records_no_intent() {
     );
 }
 
+/// A write finds the caller's session by name, in the database it writes
+/// to, and refuses a name that is nobody's or somebody else's.
+#[test]
+#[ignore = "needs a Postgres scratch database; run with `just write-test`"]
+fn a_session_is_found_by_name_in_the_write_target() {
+    let mut f = fixture!("wp-session-name");
+    let author = std::env::var("TEMPLEDB_AUTHOR")
+        .ok()
+        .or_else(templedb_db::git_user_name)
+        .unwrap_or_else(|| "unknown".to_string());
+    let host = templedb_db::hostname();
+    let (author, host) = (author.as_str(), host.as_str());
+    let ended = Some("2026-12-01 00:00:00");
+    // Never committed, so there is nothing to clean up.
+    let mut tx = f.writer.transaction().unwrap();
+    for (id, name, author, host, ended) in [
+        (990_101i64, "wp-mine", author, host, None),
+        (990_102, "wp-mine", author, host, None),
+        (990_103, "wp-mine", author, host, ended),
+        (990_104, "wp-mine", "somebody else", host, None),
+        (990_105, "wp-theirs", "somebody else", host, None),
+        (990_106, "wp-ended", author, host, ended),
+    ] {
+        tx.execute(
+            "INSERT INTO vcs_sessions (id, name, author, host, started_at, ended_at)
+             VALUES ($1, $2, $3, $4, '2026-11-01 00:00:00', $5)",
+            &[&id, &name, &author, &host, &ended],
+        )
+        .unwrap();
+    }
+    let found = templedb_db::resolve_session_tx(&mut tx, Some("wp-mine")).unwrap();
+    assert_eq!(found.map(|s| s.get()), Some(990_102));
+    for name in ["wp-theirs", "wp-ended", "wp-nobody"] {
+        let err = templedb_db::resolve_session_tx(&mut tx, Some(name)).unwrap_err();
+        let start = format!("--session={name} names no live session of yours");
+        assert!(err.to_string().starts_with(&start), "{err}");
+    }
+}
+
 /// A pinned session is stamped on the intent, and it is the *resolved*
 /// one — so an id naming a session that has ended is refused rather
 /// than recorded.

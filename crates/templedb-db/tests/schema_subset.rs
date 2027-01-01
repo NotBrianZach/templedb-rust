@@ -486,6 +486,7 @@ fn the_walk_finds_every_schema_the_port_declares() {
         // its subject is a NULL the live table cannot store.
         "templedb-db/tests/checkout_parity.rs",
         "templedb-cli/tests/search_parity.rs",
+        "templedb-cli/tests/reads_parity.rs",
         "templedb-cli/tests/front_door.rs",
     ] {
         assert!(

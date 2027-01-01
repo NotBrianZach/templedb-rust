@@ -1,6 +1,5 @@
 //! `templedb file ...` reads.
 
-use crate::like::escape_like;
 use crate::store::Store;
 use crate::value::Value;
 use anyhow::{Context, Result};
@@ -21,33 +20,29 @@ pub struct FileEntry {
     pub edit_mode: Option<String>,
 }
 
-/// Active files under `prefix` for a project, with line counts.
+/// Active files whose path starts with `prefix`, with line counts.
 ///
-/// `?2 || '%'` concatenates in both dialects, and both treat `ESCAPE`
-/// on `LIKE` the same way — neither has a default escape character, so
-/// the clause is required rather than optional in both.
+/// The count recorded at import stands in where the current content has
+/// none, as in Python.
 pub fn list_files(store: &dyn Store, slug: &str, prefix: &str) -> Result<Vec<FileEntry>> {
-    // The prefix is a literal path fragment, not a pattern: `_` is in
-    // half the slugs in this database (`proj_a`, `system_config`) and
-    // LIKE would treat it as "any character", so `file ls x proj_a`
-    // would also list `proj-a`. Escape the three LIKE metacharacters
-    // and declare the escape in the SQL.
     let rows = store
         .query(
-            "SELECT pf.file_path, COALESCE(fc.line_count, 0), pf.edit_mode
+            "SELECT pf.file_path, COALESCE(fc.line_count, pf.lines_of_code, 0), pf.edit_mode
                FROM project_files pf
                JOIN projects p ON p.id = pf.project_id
           LEFT JOIN file_contents fc
                  ON fc.file_id = pf.id AND fc.is_current = 1
               WHERE p.slug = ?1
                 AND pf.status = 'active'
-                AND pf.file_path LIKE ?2 || '%' ESCAPE '\\'
               ORDER BY pf.file_path",
-            &[Value::from(slug), Value::from(escape_like(prefix))],
+            &[Value::from(slug)],
         )
         .context("listing files")?;
 
-    rows.iter()
+    // The prefix is compared here and not with LIKE, which on SQLite
+    // ignores the case of ASCII letters.
+    let entries: Vec<FileEntry> = rows
+        .iter()
         .map(|r| {
             Ok(FileEntry {
                 path: r.get_string(0)?,
@@ -55,7 +50,11 @@ pub fn list_files(store: &dyn Store, slug: &str, prefix: &str) -> Result<Vec<Fil
                 edit_mode: r.get_opt_string(2)?,
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(entries
+        .into_iter()
+        .filter(|f| f.path.starts_with(prefix))
+        .collect())
 }
 
 /// Which files `file ls --edit-mode` keeps.
@@ -87,7 +86,38 @@ impl EditModeFilter {
     }
 }
 
-/// Current contents of one tracked file.
+/// What `file cat` prints for a file [`crate::match_file`] resolved.
+///
+/// Whatever its status, because Python prints a deleted file's last
+/// content. A blob held as bytes is text if it decodes as UTF-8. One
+/// with neither text nor bytes is refused: that is a file kept outside
+/// the database, which this does not read.
+pub fn current_text(store: &dyn Store, file_id: i64) -> Result<String> {
+    let row = store
+        .query_opt(
+            "SELECT cb.content_text, cb.content_blob
+               FROM file_contents fc
+               JOIN content_blobs cb ON cb.hash_sha256 = fc.content_hash
+              WHERE fc.file_id = ?1 AND fc.is_current = 1",
+            &[Value::from(file_id)],
+        )
+        .context("reading file")?
+        .context("the database holds no current content for this file")?;
+    if let Some(text) = row.get_opt_string(0)? {
+        return Ok(text);
+    }
+    match row.get_opt_blob(1)? {
+        Some(bytes) => String::from_utf8(bytes)
+            .ok()
+            .context("the file is binary and cannot be shown as text"),
+        None => anyhow::bail!(
+            "the content is not stored in the database, and reading it from \
+             external storage is not supported"
+        ),
+    }
+}
+
+/// Current contents of one active file, by its exact path.
 ///
 /// The join through `content_blobs` is the part worth getting right:
 /// `file_contents` holds the hash, not the bytes, and the same query
@@ -279,8 +309,8 @@ mod tests {
         let all = super::list_files(&c, "alpha", "").unwrap();
         let paths: Vec<_> = all.iter().map(|f| f.path.as_str()).collect();
         // gone.txt is status 'deleted'; notes.md is active but has no
-        // current content row, so it lists with 0 lines rather than
-        // vanishing.
+        // current content row, so it lists with the count its import
+        // recorded.
         assert_eq!(
             paths,
             vec![
@@ -292,7 +322,7 @@ mod tests {
                 "src/pin.rs",
             ]
         );
-        assert_eq!(all[1].lines, 0);
+        assert_eq!(all[1].lines, 12);
         assert_eq!(all[4].lines, 3);
 
         let under = super::list_files(&c, "alpha", "src/").unwrap();
@@ -331,6 +361,13 @@ mod tests {
             .map(|f| f.path.as_str())
             .collect();
         assert_eq!(pinned, vec!["src/pin.rs"]);
+    }
+
+    #[test]
+    fn a_prefix_is_case_sensitive() {
+        let c = testdb::fixture();
+        assert!(super::list_files(&c, "alpha", "SRC/").unwrap().is_empty());
+        assert_eq!(super::list_files(&c, "alpha", "src/").unwrap().len(), 4);
     }
 
     /// `_` must not act as a LIKE wildcard. `beta` has `a_b.txt` and

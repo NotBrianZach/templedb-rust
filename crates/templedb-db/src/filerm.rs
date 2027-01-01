@@ -37,9 +37,8 @@
 //! on a copy of the live database 2026-11-18: with neither variable
 //! set, `templedb file rm templedb-rust .gitignore` printed its success
 //! line, exited 0 and left `vcs_sessions` one row longer — id 1331,
-//! minted to own a staged deletion. That is *resolve never, accept
-//! always* costing a capability, and it is the same cost
-//! `file set --stage` and `vcs commit-staged` already pay. Unlike
+//! minted to own a staged deletion. A live session is found the way
+//! Python finds it, by name included; only opening one is missing. Unlike
 //! `file set`, there is no "write it and stage nothing" half to fall
 //! back on: this command's entire effect *is* the stage, so there is
 //! one outcome and no flag to make it conditional.
@@ -148,10 +147,9 @@ pub struct RmOutcome {
 /// `session` is a [`SessionId`] rather than an `Option`, so the type
 /// carries the requirement: there is no shape of this call that stages
 /// a row nobody owns. The refusal lives at the CLI edge instead of
-/// here, for the reason `vcs commit-staged`'s does — its message wants
-/// [`ignored_name`](crate::ignored_name), which reads the environment,
-/// and a query module that reads the environment cannot be tested at a
-/// fixed value.
+/// here, for the reason `vcs commit-staged`'s does: the session comes
+/// from the environment, and a query module that reads that cannot be
+/// tested at a fixed value.
 ///
 /// Both refusals below are plain `bail!`, which is [`USAGE`](crate::USAGE)
 /// — exit 1. That is Python's for all four of this command's failures:

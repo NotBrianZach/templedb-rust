@@ -2368,8 +2368,7 @@ fn the_all_sessions_view_is_cpythons_query() {
 /// CPython is given **no** session, so it takes step 6 of its resolution
 /// and inserts a row. The port is given `None`. The eight fields that
 /// are not the identity must agree; the two that are must be *set* on
-/// CPython's side and absent on the port's, which is the whole cost of
-/// *resolve never, accept always* on this command.
+/// CPython's side and absent on the port's: a read opens no session here.
 ///
 /// Each arm gets its own database because this is the one test whose
 /// reference writes. A shared file would leave a session row behind for

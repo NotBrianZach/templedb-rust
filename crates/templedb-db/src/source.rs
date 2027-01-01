@@ -59,6 +59,8 @@ pub enum SnapshotBody {
 /// bimodal in case and length and the user types whatever prefix they
 /// saw in `vcs log`.
 pub fn snapshot(store: &dyn Store, slug: &str, path: &str, rev: Option<&str>) -> Result<Snapshot> {
+    // Python tests `args.rev or 'current'`, so an empty one is absent.
+    let rev = rev.filter(|r| !r.is_empty());
     let row = match rev {
         None | Some("current") => store.query_opt(
             "SELECT revision, content_hash, file_size_bytes, line_count,

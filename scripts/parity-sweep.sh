@@ -55,11 +55,16 @@ INVOCATIONS=(
     "file ls templedb src -l"
     # A prefix whose only matching file is status='deleted'.
     "file ls templedb src/gui_pages"
+    # A prefix is case-sensitive, and nothing is under this one.
+    "file ls templedb SRC"
     # All live rows have a NULL edit_mode, so both of these are empty —
     # which is the answer, and differing on it would be the bug.
     "file ls templedb --edit-mode non-immutable"
     "file ls templedb -l --edit-mode immutable"
     "file cat templedb src/cli/commands/entity.py"
+    # Not exact: one file ends so. Then several, which is refused.
+    "file cat templedb cli/commands/entity.py"
+    "file cat templedb README"
     # `file where` — the first rows in this script whose answer depends
     # on a filesystem, and the first consumers of the tree fence below.
     # Eight rows, chosen so that each of the command's branches is one.
@@ -134,9 +139,9 @@ INVOCATIONS=(
     "vcs log templedb --all-sessions -n 10"
     # The default view: published plus the pinned session's commits. Both
     # implementations are pinned to the same live session by
-    # TEMPLEDB_SESSION_ID below, which is what makes this row diffable at
-    # all — unpinned, Python guesses from the process tree and creates a
-    # row, and this port declines.
+    # TEMPLEDB_SESSION_ID below: unpinned, Python may open a session in
+    # the live database. `staged_parity.rs` covers a session given by
+    # name and by terminal, on databases of its own.
     #
     # `templedb` is normally the *left-half-only* case: it has far more
     # commits than `-n 10` shows, so a session's own ones are almost
@@ -299,6 +304,8 @@ INVOCATIONS=(
     "intent list --all-statuses"
     "intent list --all-statuses --limit 50"
     "intent list --limit 1"
+    # A session 0 is no filter, and a negative limit is none.
+    "intent list -s 0 --limit -1"
     "intent list -p templedb --all-statuses --limit 20"
     "intent list -s 1216 --all-statuses"
     # Selects nothing, so the "(no matching intents)" branch is compared
@@ -508,13 +515,9 @@ EXPECTED=(
 
 # Pin both implementations to the same live VCS session.
 #
-# The session-scoped rows above are not comparable without a pin, in
-# either direction: Python resolves "your session" through seven steps,
-# four of which guess from the process tree and two of which **insert a
-# row**, while this port resolves only what the caller named. Pinning
-# `TEMPLEDB_SESSION_ID` is step 1 on Python's side and outranks all the
-# guessing — including `TEMPLEDB_SESSION`, which the agent wrapper this
-# is usually run under exports.
+# Python opens a session in the live database when it finds none, and
+# this script must not cause that. `TEMPLEDB_SESSION_ID` outranks every
+# other way of finding one on both sides.
 #
 # The id comes from Python's own `vcs session list --active`, because
 # that is the authority on which sessions exist and this script must not
@@ -749,6 +752,7 @@ FLAG_COMMANDS=(
     "vcs log p"
     "vcs show p c"
     "vcs branch p"
+    "vcs status p"
     "vcs diff p f"
     "summary"
     "doctor history"
@@ -810,9 +814,8 @@ FLAG_COMMANDS=(
     # invented, so no allow-list entry. Seven until step 64 closed the
     # entry this command briefly had below. The one that took a
     # decision is the flag NOT here: a
-    # `--session`, which this port's *resolve never, accept always* rule
-    # would justify and which Python's parser does not have.
-    # `TEMPLEDB_SESSION_ID` is the way in instead. Same call `file rm`
+    # `--session`, which Python's parser does not have.
+    # The environment is the way in instead. Same call `file rm`
     # and `file where` made, and the reason is this line: a port-only
     # flag is a permanent FLAGS_EXPECTED entry bought for convenience.
     #
@@ -1451,8 +1454,6 @@ esac
 # implementations disagree about stderr by design and the README records
 # it as a known gap: Python routes diagnostics through `logging`, so they
 # arrive prefixed `ERROR` / `INFO`, and this port writes them plain.
-# `file ls` additionally prints a `N file(s)` count that Python does not,
-# which is on stderr precisely so stdout stays diffable.
 #
 # Folding stderr in would make seven of these rows permanently red and
 # the script useless as a check. They are counted separately instead, so

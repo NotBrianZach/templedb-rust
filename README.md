@@ -20,7 +20,7 @@ Rust at all, zero commits, and a single `src/main.py` holding
 |---|---|
 | `templedb-rs project list [--nix-only] [--category] [--type]` | same 30 projects and counts; all three filters select the same projects Python does; **output format differs** — see below |
 | `templedb-rs project show <slug>` | byte-identical |
-| `templedb-rs file cat <proj> <path>` | byte-identical output |
+| `templedb-rs file cat <proj> <path>` | byte-identical output; the path may be a pattern, as in Python |
 | `templedb-rs file ls <proj> [prefix] [-l] [--edit-mode]` | byte-identical |
 | `templedb-rs file where <proj> <path>` | **the first command that reads a filesystem.** Byte-identical across its 8 sweep rows — 6 that read a tree and 2 that exit 2 before the probe loop — including the colour escapes, all three exit statuses and the `os.walk` ordering of overlay hits. Both mirror roots are resolved from the `checkouts` table since 2026-11-15, replacing two hardcoded paths that were wrong in opposite directions — see *The resolver the hardcoded paths were standing in for* |
 | `templedb-rs entity stats` | byte-identical, both sections |
@@ -36,6 +36,7 @@ Rust at all, zero commits, and a single `src/main.py` holding
 | `templedb-rs entity observations <kind>/<ref> [--limit]` | byte-identical across 6 variants |
 | `templedb-rs vcs log <proj> [-n] [--branch] [--session] [--all-sessions] [--published]` | byte-identical, **all three views**, with the session-scoped default closed 2026-10-23 — see *Sessions* |
 | `templedb-rs vcs show <proj> <commit> [--no-diff] [--no-color]` | byte-identical across 39 commits in 6 projects, per-file diffs included |
+| `templedb-rs [--json] vcs status <proj> [--refresh] [--all] [--session]` | same answer as Python, which stores the scan it makes; this stores nothing. The first command here with `--json` — see step 103 |
 | `templedb-rs vcs branch <proj>` | byte-identical across 7 projects |
 | `templedb-rs vcs diff <proj> [file] [c1] [c2] [--staged] [--session] [-s] [--no-color]` | byte-identical across 300 runs, and **`--staged` plus the working-set form landed 2026-10-31** — all five forms now, at no schema cost. See *The two forms that were never blocked*. **`--session`, the `Staged by:` line and the staged-content fix followed upstream commit `C5810C28B8903AC4` on 2026-12-04**, one day after the sweep reported it, which makes this the only command here that has ever been *behind* Python and caught up. The fix is checked on generated databases rather than on live rows, because the live rows that could see it were committed and are gone — see *Following upstream's staged-content fix*. **One deliberate divergence:** `--session ٧` is a name here and an id upstream; `--session ²` crashes upstream and is refused here. Both in *Known gaps* |
 | `templedb-rs summary [--no-color]` | **seven of Python's nine panes**; six of the seven byte-identical on live data, the seventh a deliberate tie-break — see below |
@@ -118,9 +119,9 @@ itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-868 tests run by `cargo test`, and since 2026-11-17 every number in
+864 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 743 in `templedb-db`'s library, 70 in `templedb-cli`'s, for the
+hand: 738 in `templedb-db`'s library, 71 in `templedb-cli`'s, for the
 formatting the SQL layer cannot see, 14 in `tests/front_door.rs`,
 which put a script where Python goes and check what the front door
 hands it, 6 in `tests/sweep_coverage.rs`,
@@ -312,9 +313,10 @@ is the check the *Known gaps* entry on generated schemas asked for.
 It found three dead columns in two of those schemas the day it
 landed, and `just schema-check` is what runs it — see *The schemas
 nothing was checking*.
-11 more are `#[ignore]`d because they need the installed `templedb`
+14 more are `#[ignore]`d because they need the installed `templedb`
 **binary** rather than its library, which is a reason no other
-`#[ignore]` here has. Two are step 60's `vcs diff --staged` oracle,
+`#[ignore]` here has. One is step 101's `vcs log`, by every way of
+naming a session. Two are step 60's `vcs diff --staged` oracle,
 which runs the two shipping executables over the same generated SQLite
 file and byte-diffs their stdout; `just staged-oracle` is what runs
 them, and see *Following upstream's staged-content fix*. Five are
@@ -337,7 +339,9 @@ first whose fence is the fixture's own timestamps rather than a digest
 or a retry. `just doctor-oracle` runs it; see step 74, and in
 particular the two of step 73's seven sabotages that the sweep reported
 as identical. One is step 94's, which compares what `search -p`
-selects; `just search-oracle` runs it. The last is step 98's, which
+selects; `just search-oracle` runs it. One is step 102's, over the
+simple reads, and one step 103's, over `vcs status`; `just
+reads-oracle` runs both. The last is step 98's, which
 asks each command on the front door's list of both programs; `just
 door-oracle` runs it.
 71 more are `#[ignore]`d because they need
@@ -583,8 +587,8 @@ live trees with no reference implementation at all. Both are
 `#[ignore]`d with the rest because they need something the build
 sandbox does not have, which is the property the attribute actually
 marks, and the gate counts them by target rather than by reason.
-161 more are `#[ignore]`d because
-they need a Postgres scratch database. 145 of them are the write path's
+162 more are `#[ignore]`d because
+they need a Postgres scratch database. 146 of them are the write path's
 only verification, run by `just write-test`; **the other 16 are not
 about writing at all** and are counted here because the reason the
 attribute marks is the same one — a server, with no interpreter and no
@@ -942,9 +946,7 @@ hidden it.
 
 stdout and the exit code are the contract; stderr is counted but not
 failed on. Python routes diagnostics through `logging`, so they arrive
-prefixed `ERROR` / `INFO` where this port writes them plain, and
-`file ls` prints a `N file(s)` count to stderr precisely so stdout stays
-diffable. Fifteen rows differ on stderr alone today and the summary
+prefixed `ERROR` / `INFO` where this port writes them plain. Fifteen rows differ on stderr alone today and the summary
 says so. Ten of the fifteen are the error-status rows added on
 2026-10-17, which print nothing on stdout at all: for those the exit
 code *is* the comparison, and the differing stderr is the message
@@ -4205,15 +4207,8 @@ Differences that are not deliberate and are not yet closed.
   pane as "nothing waiting on you". Python's fleet pane *does* vanish
   when the agent tables are absent, so silence there would have been
   faithful — which is exactly why it is not safe.
-- **`vcs log` unpinned prints a different header label**, and only the
-  label. With no `TEMPLEDB_SESSION_ID`, Python invents a session and
-  says `default view (published + your unpublished)`; this says
-  `published only`. The *rows* are the same — a session created a
-  moment ago owns nothing — so the divergence is one line, in one
-  direction, and it is the honest one: the port has not resolved a
-  session and does not claim to have. Closing it would mean creating a
-  session row, which is the thing the architecture forbids. Pinning the
-  variable makes the two byte-identical, which is what the sweep does.
+- ~~**`vcs log` unpinned prints a different header label.**~~ Closed by
+  step 101: a caller with no session yet has the default view.
 - ~~**Two session decisions are open.**~~ **Both closed.** Whether to
   refuse outright when `TEMPLEDB_SESSION` is set: no, warn — see
   *Sessions*, 2026-10-23. And whether an unpinned `file set --stage`
@@ -4955,7 +4950,7 @@ reachable from `check-all` by a recipe that passes `--ignored`.
 Every target holding such tests is reached:
 four by `oracle` — `difflib_parity`, `clock_parity`, `classify_parity`
 and `tree_parity` — and one each by `schema-check`, `roster-oracle`,
-`message-oracle`, `search-oracle`, `door-oracle`, `staged-oracle`, `doctor-oracle`,
+`message-oracle`, `search-oracle`, `reads-oracle`, `door-oracle`, `staged-oracle`, `doctor-oracle`,
 `checkout-oracle`, `status-oracle`, `gate-oracle`, `set-oracle`, `write-test` and
 `backend-test`. **This said "Six
 targets … four by `oracle`, one by `write-test`, one by
@@ -5056,7 +5051,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (868), the three self-checks included | yes | yes |
+| unit tests (864), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -5222,16 +5217,14 @@ crates/templedb-db/    data layer, one module per command family
                        functions replaced by Rust rather than one,
                        because `ORDER BY datetime(x)` has no Postgres
                        spelling any more than `julianday(x)` does
-  session.rs           resolve-or-decline: the session the caller named,
-                       validated live. Two of Python's seven steps, and
-                       never the two that write
+  session.rs           the caller's session: by id, by name, or by
+                       terminal, as Python finds it. It opens none
   checkouts.rs         which directory holds a project's content: the
                        read half of the checkout-role resolver, as one
                        pure function over rows plus three predicates.
                        All four of Python's purposes, the writer's as a
-                       Result that refuses, and the one place
-                       TEMPLEDB_SESSION is read by name — because this
-                       lookup, unlike session.rs's, creates nothing
+                       Result that refuses, with a session lookup of
+                       its own that matches a name whoever's it is
   writer.rs            PgWriter — the one writable handle, outside the
                        Store trait on purpose. Opt-in, scratch-only
   fileset.rs           `file set`: the first write, and its six guards —
@@ -5401,6 +5394,7 @@ crates/templedb-cli/   clap binary `templedb-rs`, formatting only
                        TempleDB roots it probes come from checkouts.rs
                        above, not from a path built here
 scripts/
+  command-list.py      refreshes the counts in docs/COMMANDS.md
   parity-sweep.sh      every implemented invocation, against Python /
                        the other backend / a previous build — the count
                        moves with the data, because three rows are found
@@ -5448,6 +5442,9 @@ crates/templedb-cli/tests/
                        `search content`, whose layout differs on
                        purpose, and stdout for `search files`. Needs
                        the installed `templedb` on PATH.
+  reads_parity.rs      the simple reads (PLAN 1.4) through BOTH shipping
+                       binaries on one generated database: stdout and
+                       the exit code, with a session named and not.
   staged_parity.rs     `vcs diff --staged` through BOTH shipping
                        binaries over seventeen generated databases,
                        stdout byte for byte. The only oracle here whose
@@ -25753,6 +25750,67 @@ step's blocked-reason outliving the blockage — four times now. So:
     Differs: with output to a full disk Python logs success for a short
     file, because it notices later. This logs the failure.
 
+100. **Done, 2026-12-30** — **the list of every command**.
+
+    `docs/COMMANDS.md` names every command Python has, who calls it,
+    whether the port has it, and a proposal to keep or drop it. It
+    changes no code. `scripts/command-list.py` refreshes its counts.
+
+    Measured from Python's own parser, the command log, 30 days of
+    transcripts, and the code in the database: 495 commands, 305
+    proposed to keep. Of those the port has 21 in full and 270 not at all.
+
+    A third of the calls in the log are `env var get`, another third the
+    hooks that run before each agent tool call. Stage 1 has neither.
+
+101. **Done, 2026-12-31** — **a session by name** (PLAN 1.3).
+
+    `TEMPLEDB_SESSION=<name>` finds the caller's live session, by author,
+    host and name as Python does. With nothing named, the terminal's own
+    is found by its leader's pid, then its parent's. So `vcs log` shows
+    an agent its own unpublished commits, and `--session` takes a name on
+    `file set` and `vcs commit-staged`.
+
+    Measured: `just staged-oracle` compares `vcs log` with Python in 17
+    environments and 4 views, all 68 the same. On live data, 18 runs as
+    two agents' sessions: all agree, and the old binary differed in 7.
+    `vcs log -n 30` takes 16 ms, Python 960 ms (3 runs each).
+
+    Differs: Python opens a session when it finds none. A read here does
+    not, and prints the same. A write given a name that matches nothing
+    refuses, until PLAN 2.2.
+
+102. **Done, 2026-12-31** — **the simple reads, checked** (PLAN 1.4).
+
+    Twelve reads were compared with Python on a frozen copy of the live
+    database: 905 command lines, each with a session named and without.
+    66 differed. Fixed: `file cat` takes a pattern, and prints deleted
+    files and text stored as bytes; `file ls` minds the case of a prefix,
+    counts lines where only the import did, and no longer writes a total
+    to stderr; an empty `--rev`, `-p` or `--check` and `-s 0` are no
+    filter; `--limit -1` is accepted. `just reads-oracle` holds these: 43
+    cases, of which the old binary fails 14. `file cat` still takes 15 ms.
+
+    Differs: `_` and `%` in `search files` and `--rev` are literal. Intents
+    of one second are listed by id. A `--limit` that is not a plain
+    integer is refused with status 2, where Python reads `1_0` as 10 and
+    leaves with 1 for `x`.
+
+103. **Done, 2026-12-31** — **`vcs status`** (PLAN 1.5, first of three).
+
+    Python stores the scan it makes. This answers from the same scan and
+    stores nothing (PLAN 2.2). `--json` is refused for other commands.
+
+    Measured: 292 command lines on a frozen copy of the live database and
+    one with conflicts, merges and deletions added, in 9 environments: all
+    agree but for what is below. `just reads-oracle` holds 28 more runs.
+    `templedb --refresh` takes 0.4 s, Python 2.0 s (3 runs each).
+
+    Differs: a scan's report samples five paths by name, Python's by
+    directory order. Python opens a session when it finds none and prints
+    it. Its warnings about the choice of tree are not printed. A tree
+    holding a file over 10 MB is refused.
+
 ### The verdict that had no caller
 
 `classify_edit_tree` answers one question — may this edit workspace be
@@ -26517,7 +26575,7 @@ this very section exists to argue against.
 | ``N drive CPython's `difflib` ``, ``… `sqlite3` ``, ``… `importer.scanner` ``, ``… `FileScanner` ``, ``… `VCSService` ``, ``… `EntityCommands` `` and ``… `CheckoutRepository` `` | each oracle target |
 | ``N more are `#[ignore]`d because they need a Postgres`` | `write_parity.rs` + `backend_parity.rs` |
 | ``N more is `#[ignore]`d because it needs the live database`` | `schema_subset.rs` |
-| ``N more are `#[ignore]`d because they need the installed `templedb` `` | `staged_parity.rs` + `message_parity.rs` + `doctor_parity.rs` + `search_parity.rs` + `front_door.rs` |
+| ``N more are `#[ignore]`d because they need the installed `templedb` `` | `staged_parity.rs` + `message_parity.rs` + `doctor_parity.rs` + `search_parity.rs` + `reads_parity.rs` + `front_door.rs` |
 | ``N more are `#[ignore]`d because they need both at once`` | `gate_parity.rs` + `set_parity.rs` |
 | `unit tests (N)` | the total again, from the *Checks* table |
 | ``N checks the roster names`` | `doctor::CHECK_NAMES.len()` — not a test count, and not in `CLAIMS` |
@@ -29989,6 +30047,10 @@ clap refuses the pair with exit 2. Reproducing the override would mean
 identically to Python's.
 
 ### Sessions: resolve never, accept always
+
+**Superseded by step 101, 2026-12-31.** A session is now found by name
+and by terminal too, for reads and writes. Only *opening* one is still
+not done. What follows is why it was not; the part on ids still holds.
 
 Landed 2026-10-23, as `crates/templedb-db/src/session.rs`. The
 precondition document is the TempleDB report *Sessions: the identity the

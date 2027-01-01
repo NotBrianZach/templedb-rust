@@ -172,6 +172,8 @@ CREATE TABLE vcs_commits (
     files_changed INTEGER DEFAULT 0, lines_added INTEGER DEFAULT 0,
     lines_removed INTEGER DEFAULT 0, git_commit_hash TEXT, git_branch TEXT,
     session_id INTEGER, UNIQUE(project_id, commit_hash));
+CREATE TABLE commit_files (
+    id INTEGER PRIMARY KEY, commit_id INTEGER NOT NULL, file_id INTEGER NOT NULL);
 CREATE TABLE vcs_file_states (
     id INTEGER PRIMARY KEY,
     commit_id INTEGER NOT NULL REFERENCES vcs_commits(id) ON DELETE CASCADE,
@@ -800,14 +802,26 @@ fn build(arm: &str, case: &Case) -> (PathBuf, PathBuf) {
 /// from the generated database is a difference between the two runs
 /// that has nothing to do with the subject.
 fn run(bin: &str, db: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    run_vcs(bin, db, "diff", args, &[])
+}
+
+fn run_vcs(
+    bin: &str,
+    db: &Path,
+    command: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Option<i32>, String, String) {
     let output = Command::new(bin)
         .arg("vcs")
-        .arg("diff")
+        .arg(command)
         .args(args)
         .env("TEMPLEDB_PATH", db)
         .env_remove("TEMPLEDB_URL")
         .env_remove("TEMPLEDB_SESSION_ID")
         .env_remove("TEMPLEDB_SESSION")
+        .env_remove("TEMPLEDB_AUTHOR")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -913,6 +927,158 @@ fn the_oracle_resolves_the_staged_content_and_not_the_current_row() {
         out.contains("Staged by: alpha"),
         "the reference implementation printed no owner line, so the `Staged by:` \
          half of this target is unmeasured. stdout was:\n{out}"
+    );
+}
+
+/// One commit of nobody's and one of each of these sessions, for `vcs
+/// log` to choose between. Both binaries are this process's children, so
+/// its session leader and its own pid are what they look for.
+fn sessions() -> String {
+    let mut sql = String::new();
+    // SAFETY: takes no pointer, and 0 means this process.
+    let leader = unsafe { libc::getsid(0) };
+    let own = std::process::id();
+    let host = String::from_utf8(Command::new("uname").arg("-n").output().unwrap().stdout).unwrap();
+    let host = host.trim();
+    let old = "datetime('now', '-25 hours')";
+    let ended = "datetime('now')";
+    // id, name, author, host, pid, started, ended
+    for (id, name, author, host, pid, started, ended) in [
+        (20, "'mine'", "ann", host, 1, ended, "NULL"),
+        (21, "'mine'", "ann", host, 1, old, "NULL"),
+        (22, "'mine'", "ann", host, 1, ended, ended),
+        (23, "'mine'", "bob", host, 1, ended, "NULL"),
+        (24, "'mine'", "ann", "elsewhere", 1, ended, "NULL"),
+        (25, "NULL", "leader", host, leader, ended, "NULL"),
+        (26, "NULL", "leader", host, own as i32, ended, "NULL"),
+        (27, "NULL", "parent", host, leader, old, "NULL"),
+        (28, "NULL", "parent", host, own as i32, ended, "NULL"),
+        (29, "'7'", "ann", host, 1, ended, "NULL"),
+    ] {
+        sql.push_str(&format!(
+            "INSERT INTO vcs_sessions (id, name, author, host, pid, started_at, ended_at)
+             VALUES ({id}, {name}, '{author}', '{host}', {pid}, {started}, {ended});\n"
+        ));
+    }
+    for owner in std::iter::once(0).chain(7..12).chain(20..30) {
+        let session = if owner == 0 {
+            "NULL".to_string()
+        } else {
+            owner.to_string()
+        };
+        sql.push_str(&format!(
+            "INSERT INTO vcs_commits
+                 (project_id, branch_id, commit_hash, author, commit_message,
+                  commit_timestamp, session_id)
+             VALUES (1, 1, 'C{owner}', 'zach', 'of session {owner}',
+                  '2026-12-01 00:00:{owner:02}', {session});\n"
+        ));
+    }
+    sql
+}
+
+/// `vcs log` for every way of saying, or not saying, who is asking.
+///
+/// The last column is the session whose commit has to be there, so that
+/// two implementations showing nobody's do not pass.
+#[test]
+#[ignore = "needs the installed templedb on PATH as the reference implementation"]
+fn vcs_log_finds_the_callers_session_as_python_does() {
+    const ID: &str = "TEMPLEDB_SESSION_ID";
+    const NAME: &str = "TEMPLEDB_SESSION";
+    const AUTHOR: &str = "TEMPLEDB_AUTHOR";
+    type Env = &'static [(&'static str, &'static str)];
+    let envs: &[(Env, Option<i64>)] = &[
+        (&[(NAME, "mine"), (AUTHOR, "ann")], Some(21)),
+        (&[(NAME, " mine "), (AUTHOR, " ann ")], Some(21)),
+        (&[(NAME, "mine"), (AUTHOR, "bob")], Some(23)),
+        (&[(NAME, "mine"), (AUTHOR, "carol")], None),
+        (&[(NAME, "nobody"), (AUTHOR, "leader")], None),
+        (&[(NAME, "gone"), (AUTHOR, "zach")], None),
+        // A name of digits is a name here and an id to `--session`.
+        (&[(NAME, "7"), (AUTHOR, "ann")], Some(29)),
+        (&[(ID, "7"), (NAME, "mine"), (AUTHOR, "ann")], Some(7)),
+        (&[(ID, " "), (NAME, "mine"), (AUTHOR, "ann")], Some(21)),
+        // An id that cannot be used is an error, name or no name.
+        (&[(ID, "11"), (NAME, "mine"), (AUTHOR, "ann")], None),
+        (&[(ID, "x"), (NAME, "mine"), (AUTHOR, "ann")], None),
+        // Nothing named: the leader's session before the parent's, and
+        // the parent's when the leader's is over a day old.
+        (&[(AUTHOR, "leader")], Some(25)),
+        (&[(NAME, ""), (AUTHOR, "leader")], Some(25)),
+        (&[(AUTHOR, "parent")], Some(28)),
+        (&[(AUTHOR, "nobody")], None),
+        // The author is git's.
+        (&[], None),
+        (&[(NAME, "mine")], None),
+    ];
+    let views: &[&[&str]] = &[
+        &["oracle", "-n", "50"],
+        &["oracle", "-n", "50", "--session"],
+        &["oracle", "-n", "50", "--published"],
+        &["oracle", "-n", "50", "--all-sessions"],
+    ];
+    let case = Case {
+        name: "vcs-log",
+        about: "",
+        args: &[],
+        rows: sessions,
+    };
+    // Python opens a session when it finds none, and a later command
+    // would find that one. So each run has a copy of its own.
+    let (blank, _) = build("log", &case);
+    let run_one = |i: usize| -> Option<String> {
+        let ((env, owner), view) = (&envs[i / views.len()], views[i % views.len()]);
+        let copy = |who: &str| {
+            let path = blank.with_file_name(format!("{who}-{i}.sqlite"));
+            std::fs::copy(&blank, &path).expect("a copy of the database");
+            path
+        };
+        let (py_code, py_out, py_err) = run_vcs("templedb", &copy("py"), "log", view, env);
+        let (rs_code, rs_out, rs_err) = run_vcs(RS, &copy("rs"), "log", view, env);
+        assert!(
+            !py_err.contains("no such") && py_code.is_some_and(|c| c < 2),
+            "{env:?} {view:?}: Python did not get to answer:\n{py_err}"
+        );
+        if view.len() == 3 {
+            let seen: Vec<i64> = py_out
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("of session "))
+                .map(|n| n.parse().unwrap())
+                .filter(|n| *n != 0)
+                .collect();
+            let want: Vec<i64> = owner.iter().copied().collect();
+            assert_eq!(seen, want, "{env:?}: this case does not ask what it says");
+        }
+        ((py_code, &py_out) != (rs_code, &rs_out)).then(|| {
+            format!(
+                "{env:?} {view:?}\n--- python {py_code:?}\n{py_out}{py_err}\
+                 --- port {rs_code:?}\n{rs_out}{rs_err}"
+            )
+        })
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let total = envs.len() * views.len();
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let worker = || {
+            std::iter::from_fn(|| {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                (i < total).then(|| run_one(i))
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+        };
+        let workers: Vec<_> = (0..4).map(|_| scope.spawn(worker)).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("a run failed, see above"))
+            .collect()
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    eprintln!(
+        "vcs log: {} environments in {} views, stdout and exit code identical",
+        envs.len(),
+        views.len()
     );
 }
 

@@ -472,21 +472,18 @@ CREATE TABLE vcs_branches (
     UNIQUE (project_id, branch_name)
 );
 
--- The staging sessions a commit can belong to. Four columns of ten, and
+-- The staging sessions a commit can belong to. Seven columns of ten, and
 -- the boundary follows the readers as it does everywhere else.
 --
--- `id` and `ended_at` are `session.rs`: the port resolves a session the
--- caller *named* and checks that it is live.
+-- `session.rs` finds the caller's own live session by all of them:
+-- `host` and `pid` are here for it alone.
 --
 -- `name` and `started_at` arrived on 2026-11-15 with checkout-role
 -- resolution, and they are worth separating from the two above because
 -- the module that reads them is not the module that reads a session.
 -- `CheckoutRepository.current_session_id` resolves TEMPLEDB_SESSION by
 -- name — `WHERE name = ? AND ended_at IS NULL ORDER BY started_at DESC
--- LIMIT 1` — and *that* function does not create, where the one
--- `session.rs` declines does. So the name is readable here on the
--- ordinary rule and refused there on the write rule; see
--- `checkouts.rs`.
+-- LIMIT 1` — whoever's it is; see `checkouts.rs`.
 --
 -- `author` is the fifth and arrived 2026-12-04 with
 -- `status::all_sessions_view` — the `vcs status --all` grouping, whose
@@ -494,8 +491,7 @@ CREATE TABLE vcs_branches (
 -- it, which makes it the first column in this file carried for a
 -- rendering alone; the alternative was leaving `--all` unported, since a
 -- header that says `None` where Python names a person is a divergence on
--- stdout. `host`, `pid`, `ended_reason`, `expected_lifetime_seconds`
--- and `reap_policy` belong to `vcs session list` / `show` / `prune`,
+-- stdout. `ended_reason`, `expected_lifetime_seconds` and `reap_policy` belong to `vcs session list` / `show` / `prune`,
 -- none of which is ported — and a column with no reader has nothing to
 -- verify a mirror against.
 --
@@ -529,7 +525,10 @@ CREATE TABLE vcs_sessions (
     name       text COLLATE "C",
     started_at text COLLATE "C",
     ended_at   text COLLATE "C",
-    author     text COLLATE "C"
+    author     text COLLATE "C",
+    -- What `session.rs` finds the caller's own session by.
+    host       text COLLATE "C",
+    pid        bigint
 );
 
 -- Active sessions are 0.5% of the table on 2026-12-05 — 7 of 1,434 —

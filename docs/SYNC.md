@@ -33,7 +33,8 @@ This is smaller and safer:
 - A table can change without the hub changing.
 - Speed comes from the local file. No read waits for a network.
 
-The hub exposes no general SQL over every machine's state. Section 13 adds a bounded fleet view. The hub machine runs templedb like any other, so
+The hub exposes no general SQL over every machine's state. Section 13 adds a bounded fleet view.
+The hub machine runs templedb like any other, so
 the same question can be asked of its local database.
 
 ## 2. What is shared
@@ -114,7 +115,7 @@ against its sha256, apply in order, and store the new position in the same trans
 come back too. It skips their effect and takes their order.
 
 **When.** A shared write starts a detached sender and does not wait for it. A timer runs the same thing every
-minute, and `edit` starts a receive. The hub being away costs no command any time.
+minute, and `edit` starts a receive. Ordinary local commands never wait for the hub.
 
 **Versions.** Machines are not upgraded together. A machine that meets a format newer than it knows
 stops receiving, goes on working and queueing, and says it needs an update. It never skips an entry.
@@ -226,7 +227,8 @@ Each can be tested alone. 1 to 4 need no hub and can be done beside stage 2.
 
 1. `uid` columns, the new commit id, and local rows moved out of shared tables. Additive, so Python still
    runs on the same file.
-2. Audit unique evidence (§13) on copies. Add the table groups as data, and the check that every table is in one.
+2. Record the table groups as data and check that every table belongs to one group.
+   Audit unique evidence on copies (§13).
 3. Writing entries, in every shared write of the port. **Replay test:** apply the entries to an empty database;
    its shared tables must equal the original's.
 4. Merging a diverged branch locally.

@@ -41,7 +41,8 @@ at once. Nothing is installed command by command before that. Two things follow:
    (`file cat`, hashes, paths) match Python exactly. Layout, colour and wording of output for
    people may differ. No new work goes into matching them.
 2. **SQLite is the live database until stage 3,** and each machine's local one after it. **Commands are ported to SQLite only**
-   (2026-12-31, [SYNC.md](SYNC.md)): Postgres will hold the sync log, and no command runs on it.
+   (2026-12-31, [SYNC.md](SYNC.md)): Postgres orders shared history. Ordinary commands
+   run locally. Explicit fleet operations use the narrow API in sections 13–14 of SYNC.md.
    What already runs on Postgres stays until 2.0 takes it out. Writes are tested on a copy. **Nothing writes to the live database before the
    cutover,** which a person runs.
 3. **Never answer approximately.** After the cutover there is no Python to fall back on. A
@@ -129,6 +130,8 @@ at once. Nothing is installed command by command before that. Two things follow:
 - [ ] 2.7 (before 2.3) [SYNC.md](SYNC.md) section 11, steps 1 to 4, one at a time and on copies: names that
       hold on every machine and the new commit id; the groups of tables and the check that none is
       left out; an entry with every shared write, and the replay test; merging a diverged branch.
+      Audit graph edges that cannot be rebuilt. Preserve their evidence before removing old sync
+      tables. Test a fresh SQLite rebuild using shared facts alone (SYNC.md §13).
       The changes to the live schema are written down for the cutover and not made.
 - [ ] 2.3 `publish run`, on a scratch repository with a local remote. Never a real one.
 - [x] 2.4 `docs/COMMANDS.md`: every Python command, its use in transcripts, timers, Emacs, the
@@ -141,6 +144,12 @@ at once. Nothing is installed command by command before that. Two things follow:
       no count above includes them, and they are probably the largest part.
       The command log, counted for 2.4, does include some: the hook run before every agent tool
       call and the guard of unattended runs are a third of all calls.
+      Define typed Rust results shared by CLI, Emacs, GUI and MCP. Start with sync status and
+      graph queries. Keep existing script output stable. Give new JSON results a schema version.
+      Show the resolved project, session and machine where relevant. Explicit flags win.
+- [ ] During rehearsal measure SQLite writer wait (p50/p95/p99), retries, transaction duration
+      and WAL growth under concurrent agents and indexing. Consider batching background writes
+      only if measured waits justify it. Test literal and FTS5 searches separately.
 
 ## Stage 3: one shared Postgres, and machines that work offline
 
@@ -165,7 +174,7 @@ What this means for stage 2, now:
 The design is in [SYNC.md](SYNC.md), drafted 2026-12-31: what is shared and what stays on its machine,
 what a new machine downloads, the merge rules, secrets, and what replaces the cr-sqlite sync. It was
 agreed that day. The hub holds a log of changes, the file contents and the branch heads, and not a copy
-of all tables. Its steps 1 to 4 need no hub and are 2.7. The rest is stage 3.
+of all tables. Its steps 1 to 4 need no hub and are 2.7. Steps 5–8 are stage 3.
 
 **The hub machine and its backups are decided** (by the user, 2026-12-29 and 30). The plan is in the
 private `system_config` project, because this repository is public:
@@ -175,7 +184,8 @@ out of this file. What the port needs to know:
 - The hub runs Postgres 18, the version the port is tested on.
 - It is reached over a private network that encrypts the traffic, so connecting without TLS is
   acceptable there and nowhere else.
-- It can be away for days. Only publishing and deploying may depend on it.
+- It can be away for days. Publishing and deploying require it. So do
+  explicit fleet queries and new fleet reservations once enabled. Local work stays available.
 - A restore from each backup must have been tried before the cutover.
 
 Then the cutover:
@@ -187,3 +197,20 @@ Then the cutover:
 3. A way back, tried in the rehearsal: Python and its SQLite file are kept, and what was written
    after the cutover can be carried back to them.
 4. One cutover, run by a person, with a fresh backup.
+
+## Proposed follow-up after cutover · shared knowledge and fleet coordination
+
+These features can ship independently. Keep the single Python cutover and stage 3 approval
+rule above. Prepare durable evidence during 2.7 so waiting to ship fleet views loses no history.
+
+- [ ] **Shared knowledge** ([SYNC.md](SYNC.md) §13). Preview and promote a finding offline.
+      Trace it from a second machine after sync, then retract it and rebuild both graphs.
+- [ ] **Fleet graph.** Serve a read-only Postgres projection with its applied position. Test
+      lag, purge, restore and rebuild. Local graph queries must make zero network calls.
+- [ ] **Fleet coordination** ([SYNC.md](SYNC.md) §14). Start with one job requesting two GPUs
+      on one worker. Exercise competing claims, lost replies, partitions and hub recovery
+      before extending the same protocol to agent jobs. Keep fixed timers on their owners.
+- [ ] **Interfaces.** Show queue age, conflicts, last contact and graph freshness in the CLI,
+      Emacs and dashboard. Distinguish local save, hub acceptance, confirmed backup and
+      publication. Use unknown when there is no receipt. Test JSON and human views against
+      the same fixtures, including an unreachable hub and an outdated client.

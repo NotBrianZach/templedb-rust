@@ -5,7 +5,8 @@ Design, 2026-12-31, agreed by the user the same day. It fills in stage 3 of [PLA
 
 ## In short
 
-- Every machine has a complete local SQLite database. Every command reads and writes that one.
+- Every machine has a complete local SQLite database. Ordinary commands use that one.
+  Sections 13–14 propose explicit fleet operations after cutover.
 - Each change to something shared also writes one **entry** to an outbox, in the same transaction.
 - The hub is a small Postgres database: a numbered **log** of entries, the file contents, and the
   heads of the branches. It puts the entries of all machines in one order.
@@ -32,7 +33,8 @@ This is smaller and safer:
 - A table can change without the hub changing.
 - Speed comes from the local file. No read waits for a network.
 
-What is lost: no SQL over everything on the hub. The hub machine runs templedb like any other, so
+The hub exposes no general SQL over every machine's state. Section 13 adds a bounded fleet view.
+The hub machine runs templedb like any other, so
 the same question can be asked of its local database.
 
 ## 2. What is shared
@@ -45,7 +47,8 @@ in none, so that a new one has to be thought about.
 - **Settings.** One current value under a name: project settings, variables, secrets, configuration,
   scheduled tasks. They can conflict (section 5).
 - **Local.** About this machine: sessions, checkouts, staging, agent runs, caches, logs.
-- **Derived.** Rebuilt from the others: the entity graph, search indexes, code analysis.
+- **Derived.** Rebuilt from the others: graph indexes, search indexes, code analysis.
+  Preserve unique evidence as facts before treating an edge as rebuildable (§13).
 
 Two things follow that differ from today:
 
@@ -112,7 +115,7 @@ against its sha256, apply in order, and store the new position in the same trans
 come back too. It skips their effect and takes their order.
 
 **When.** A shared write starts a detached sender and does not wait for it. A timer runs the same thing every
-minute, and `edit` starts a receive. The hub being away costs no command any time.
+minute, and `edit` starts a receive. Ordinary local commands never wait for the hub.
 
 **Versions.** Machines are not upgraded together. A machine that meets a format newer than it knows
 stops receiving, goes on working and queueing, and says it needs an update. It never skips an entry.
@@ -195,7 +198,7 @@ For this, each machine keeps entries, sent and received, for 30 days and at leas
 ## 9. Access
 
 - Reached over the private network only. One Postgres role for each machine.
-- A role can run the functions `offer`, `send`, `receive`, `snapshot` and `lease`, and read no table directly.
+- The base protocol lets a role run the functions `offer`, `send`, `receive`, `snapshot` and `lease`, and read no table directly.
   `send` takes the machine from the login and not from the payload. So no machine can write as another or alter
   an old entry.
 - Every machine with a role can read all shared data. There is no finer division, and every
@@ -224,7 +227,8 @@ Each can be tested alone. 1 to 4 need no hub and can be done beside stage 2.
 
 1. `uid` columns, the new commit id, and local rows moved out of shared tables. Additive, so Python still
    runs on the same file.
-2. The table groups as data, and the check that every table is in one.
+2. Record the table groups as data and check that every table belongs to one group.
+   Audit unique evidence on copies (§13).
 3. Writing entries, in every shared write of the port. **Replay test:** apply the entries to an empty database;
    its shared tables must equal the original's.
 4. Merging a diverged branch locally.
@@ -278,7 +282,7 @@ conflict is per node.
 `schema_version`, `tool_calls`, `unmaintained_columns_baseline`, `vcs_session_heads`, `vcs_sessions`, `vcs_working_state`
 
 `file_contents` holds what this machine sees as current: the branch's head, and uncommitted changes on top.
-Agent conversations stay where they took place. What should be read elsewhere goes in a handoff note or a report.
+Agent conversations stay where they took place. What should be read elsewhere goes in a handoff note, report or reviewed finding (§13).
 
 **Derived:** `ast_builds`, `code_cluster_files`, `code_cluster_members`, `code_clusters`, `code_search_index`,
 `code_symbol_dependencies`, `code_symbols`, `deployment_cache`, `deployment_cache_stats`, `entities`, `entity_deletions`,
@@ -288,3 +292,95 @@ Agent conversations stay where they took place. What should be read elsewhere go
 
 **Goes at the end:** `sync_entities`, `sync_environment_variables`, `sync_nixos_config`, `sync_projects`, `sync_relations`,
 `sync_system_config`, `sync_vcs_branches`, `sync_vcs_commits`
+
+## 13. Shared knowledge and the fleet graph (proposal)
+
+A laptop should be able to explain why a deployment was rolled back even if the agent that
+diagnosed it ran elsewhere. A transcript may contain credentials and unrelated conversations.
+Share the reviewed explanation and supporting evidence. Leave the conversation on its machine.
+
+| Scope | Inputs | Rebuild and access |
+|---|---|---|
+| Local | Working tree, local observations, shared facts | SQLite, default, offline |
+| Shared | Durable claims, decisions, evidence and corrections | SQLite from snapshot and log, offline as of last receive plus pending local facts |
+| Fleet | Accepted shared facts across machines | Read-only Postgres projection, explicit online query |
+
+**Before cutover.** On copies, rebuild from declared sources and compare typed edges by stable
+names. For every unexplained edge, record a durable source or retain the original locally
+with its provenance. Report unresolved losses before retiring old tables. Review existing
+agent promotions too. A local promotion does not imply permission to share. Keep private
+evidence in machine backups. A hub restore cannot recover it.
+
+**Promotion.** Preview the exact payload and its audience (every enrolled machine). Require
+explicit approval. Exclude secrets, raw tool output, private paths and session identifiers.
+Reuse the claim and evidence tables in §12. Give each assertion a UID, project UID, typed
+subject, predicate and object, author, originating machine, observation time and evidence
+references. Use stable names from §3. Include a reviewed summary and a durable reference
+such as a commit and path or immutable report revision. A mutable report slug alone cannot
+reproduce evidence. Mark unavailable evidence explicitly.
+
+Write the approved facts and outbox entries atomically (§4). Retries keep the same IDs.
+Two agents may disagree. Keep both assertions and link contradictions explicitly. Append
+a correction or retraction naming the earlier UID. Default views show active assertions
+with disputes marked. History explains who changed what and why. A retraction preserves
+history. Use the purge process in §6 for sensitive content.
+
+**Projection.** A hub worker consumes accepted entries in order and commits graph changes
+and its cursor together. Index both directions by project, endpoint and predicate. Keep
+the projector version, epoch and applied position. A version change, epoch change or gap
+beyond retention triggers a rebuild from a consistent shared snapshot and subsequent
+entries. Snapshots must include evidence, retractions and purge state. Suppress affected
+results on purge until sanitized, including caches. Never write projected edges back to sync.
+
+Expose a bounded, paginated `graph_query` function to authorized roles (§9). Return scope,
+provenance, applied position and observed hub head. Pin pages to a projection version and
+position or require a restart. Report lag. If offline or rebuilding, explain how to query
+the local shared view. Never silently substitute it. Scheduling always reads authoritative
+resource state directly.
+
+**Test.** Promote a claim linking an experiment to a rollback offline. Replay twice on a
+second machine without the session. Check the same evidence chain, add a contradictory
+claim, retract the first, then rebuild after log expiry. Compare active and historical
+shared edges at equal positions with no pending writes. Private observations must stay local.
+
+## 14. Fleet jobs and resource reservations (proposal)
+
+Fixed timers still use `runs_on` (§5). A separately submitted fleet job can run on any
+eligible worker. Start with paired training on two GPUs on the same host. Use the same
+mechanism for agent slots later. A job cannot also run through a local timer.
+
+**Authority.** Postgres owns jobs, attempts and resource reservations. Keep these hub
+tables outside SQLite replication. Register resources by machine and stable device UID.
+Workers heartbeat availability using their own roles. Use hub time for expiry. Stale
+workers are ineligible. Local supervisors must enforce exclusive access for managed jobs
+and check actual device availability before starting.
+
+1. An authorized submitter supplies a request UID, project, immutable revision, approved
+   task type and resource requirements. A retry returns the existing job. Reject changed
+   parameters under the same UID. An offline draft has no reservation.
+2. A worker claims a queued job. In one transaction lock the job and eligible resource
+   rows in stable order, recheck eligibility and reserve the whole set or none. Return
+   an attempt UID, expiry and fencing token (hub epoch plus increasing lease number).
+   A lost reply can be retried with the same claim UID to recover the same attempt.
+3. The supervisor records the attempt locally before launch. Reconcile an existing attempt
+   before retrying launch. Renew only while the owner, token and unexpired lease match.
+   Buffer detailed metrics locally. The dashboard shows the last heartbeat and stale state.
+4. Finish once under the current token. Atomically record the outcome, release resources
+   and append a shared run summary through the ordered log (§4). Include the job, attempt,
+   revision, inputs and artifact references. Deduplicate completion retries. Keep raw
+   logs local. Review findings separately under §13.
+
+**Failure.** On lost renewal, stop managed work before the conservative local deadline.
+A sleeping or partitioned worker may still be running. Expiry, cancellation or a restored
+hub puts uncertain attempts and resources in quarantine. Reject stale tokens. Require
+the supervisor to confirm termination or an operator to reconcile before reuse or retry.
+After restore invalidate old leases and reconcile all workers, including attempts missing
+from the backup. External effects need target-side fencing or idempotency. Never retry
+an uncertain publish automatically.
+
+**Access and tests.** Grant submit/cancel to dispatchers and heartbeat/claim/renew/finish
+to enrolled workers through functions only. Derive identity from login. Restrict workers
+to their resources and allowlisted tasks. Expose read-only fleet status separately.
+Race two requests for the same pair of GPUs. Kill the winner after launch, lose replies,
+partition it and restore the hub. Verify no partial grant, duplicate launch, stale completion
+or premature reassignment. Check ordinary local edits and commits throughout.

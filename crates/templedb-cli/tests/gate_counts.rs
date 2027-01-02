@@ -257,10 +257,8 @@ const SUBSTRATES: &[(&str, templedb_db::Substrate)] = &[
 /// the file that catches it, and it is unreachable by the mechanism:
 /// `every_readme_count_matches_what_the_source_holds` checks numerals
 /// in README.md against the source, and these are spelled-out words in
-/// a doc comment. Eleven since step 77, which adds
-/// `tests/backend_parity.rs` — the sixth arrival the rule above
-/// predicts, and the first where the target already existed and gained
-/// its first hermetic test rather than arriving with one.
+/// a doc comment. Eleven since step 77, whose target is
+/// `tests/generated_reads.rs` since step 106.
 ///
 /// Twelve since step 88's `tests/checkout_parity.rs`, the seventh
 /// arrival the rule predicts and the first written *for* the rule
@@ -279,7 +277,7 @@ const BREAKDOWN: &[&str] = &[
     " in `tests/status_parity.rs`",
     " in `tests/gate_parity.rs`",
     " in `tests/doctor_parity.rs`",
-    " in `tests/backend_parity.rs`",
+    " in `tests/generated_reads.rs`",
     " in `tests/checkout_parity.rs`",
     " in `tests/front_door.rs`",
 ];
@@ -366,20 +364,11 @@ const CLAIMS: &[Claim] = &[
         side: Side::Before,
         of: Of::RunIn(&["doctor_parity"]),
     },
-    // Step 77, and the first entry here whose target was already in
-    // `CLAIMS` under a different anchor. `backend_parity.rs` has been
-    // counted by the Postgres `IgnoredIn` claim since step 75; what is
-    // new is that it now holds one test that is **not** `#[ignore]`d —
-    // the guard asserting each `membership` case reaches the bucket its
-    // table claims, which needs no server because `bucket_for` is
-    // arithmetic. So the rule above fires for a target that did not
-    // arrive, and the two claims count the same file without
-    // overlapping: `RunIn` sees the one hermetic test and `IgnoredIn`
-    // sees the six beside it.
+    // `AllIn`: every test in it runs by default since step 106.
     Claim {
         anchor: BREAKDOWN[10],
         side: Side::Before,
-        of: Of::RunIn(&["backend_parity"]),
+        of: Of::AllIn(&["generated_reads"]),
     },
     // Step 88, the seventh arrival the rule above predicts, and
     // `RunIn` for the six entries above's reason: the target's other
@@ -493,24 +482,10 @@ const CLAIMS: &[Claim] = &[
         side: Side::Before,
         of: Of::IgnoredIn(&["checkout_parity"]),
     },
-    // Two targets since step 75, counted through one anchor, which is
-    // the same call `staged_parity` and `message_parity` made below:
-    // the `#[ignore]` *reason* is what this claim is about and both
-    // have exactly the one reason — a server, no interpreter and no
-    // installed binary. `backend_parity.rs` is not a write test and the
-    // README sentence says so in a clause rather than in a second
-    // number, because a second anchor would make the prose state the
-    // same reason twice and `locate` would then be guarding a
-    // distinction that is not there.
-    //
-    // `IgnoredIn` and not `AllIn` for `roster_parity`'s reason above:
-    // every test in the new target is `#[ignore]`d, which also keeps it
-    // out of `BREAKDOWN` — there is no hermetic test there to make the
-    // default run's sum short.
     Claim {
         anchor: " more are `#[ignore]`d because they need a Postgres",
         side: Side::Before,
-        of: Of::IgnoredIn(&["write_parity", "backend_parity"]),
+        of: Of::IgnoredIn(&["write_parity"]),
     },
     // Step 51, and the first `#[ignore]` reason here that is neither an
     // interpreter nor a Postgres: the live SQLite file, as the reference
@@ -1023,7 +998,7 @@ struct Recipe {
 /// line after one. Comments sit in column 0 and start with `#`, so they
 /// are neither.
 ///
-/// Parameters on the left of the `:` — `sweep-backends PGURL:` — are
+/// Parameters on the left of the `:` — `sweep-regress OLDBIN:` — are
 /// dropped, because nothing here cares what a recipe takes, only what
 /// it runs and what it depends on.
 ///

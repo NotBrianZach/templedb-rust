@@ -144,17 +144,6 @@ fn to_sqlite(v: &Value) -> Result<SqlValue> {
         Value::Real(f) => SqlValue::Real(*f),
         Value::Text(s) => SqlValue::Text(s.clone()),
         Value::Blob(b) => SqlValue::Blob(b.clone()),
-        // SQLite has no array type, so there is nothing to bind this
-        // to. Callers that need set membership on this backend expand
-        // the set into one placeholder per element — see
-        // `entities::collect_direction`, which picks its predicate from
-        // `Store::dialect`. Reaching here means a caller built SQL for
-        // one dialect and ran it against the other.
-        Value::IntSet(v) => anyhow::bail!(
-            "SQLite cannot bind a {}-element integer set as one parameter; \
-             expand it into placeholders",
-            v.len()
-        ),
     })
 }
 

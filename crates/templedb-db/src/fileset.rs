@@ -94,7 +94,7 @@
 //! This writes the port's own disposable Postgres. Python keeps sole
 //! authority over `~/.local/share/templedb/templedb.sqlite`, which is
 //! the arrangement every earlier step of the port was built to
-//! preserve. A wrong write here costs a `just mirror-refresh`.
+//! preserve. A wrong write here costs a `just pg-reschema`.
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -628,7 +628,7 @@ pub fn verify_current(
 ///
 /// Resolved inside the write transaction rather than through the read
 /// `Store`, because the reader and the writer point at *different
-/// databases* — `TEMPLEDB_URL` is the parity target and
+/// databases* — reads are SQLite and
 /// `TEMPLEDB_WRITE_URL` is the scratch. Resolving a slug against one
 /// and writing to the other would be a genuinely nasty class of bug.
 pub fn resolve_project_exact(tx: &mut postgres::Transaction<'_>, slug: &str) -> Result<i64> {

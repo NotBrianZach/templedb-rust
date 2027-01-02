@@ -13,18 +13,15 @@
 //!    writable backend and there is not going to be a second.
 //! 2. **Widening the trait costs every reader its guarantee.** Today a
 //!    `&dyn Store` provably cannot write — the SQLite backend holds a
-//!    `SQLITE_OPEN_READ_ONLY` handle and the Postgres parity target is
-//!    reached through a read-only role. That is cheap insurance and
-//!    there is no reason to spend it.
+//!    `SQLITE_OPEN_READ_ONLY` handle. That is cheap insurance and there
+//!    is no reason to spend it.
 //! 3. **Transactions do not fit behind a trait object.**
 //!    `postgres::Transaction` borrows its `Client`, so it cannot be
 //!    handed back through `&dyn Store` — the same lifetime reason
 //!    `store.rs` already records for keeping `query_map` out.
 //!
 //! So a write means a second, explicitly-opened handle, and the read
-//! handle stays exactly what it is. `mirror` set this precedent: it
-//! owns a `postgres::Client` outside the trait and writes only the
-//! database it owns.
+//! handle stays exactly what it is.
 //!
 //! # Postgres, not SQLite
 //!
@@ -36,22 +33,14 @@
 //!
 //! That is also the safe direction. The live SQLite file is Python's
 //! and its write paths carry invariants a second writer would violate;
-//! the port's Postgres is disposable, re-mirrored at will, and nothing
-//! else depends on it. A wrong write costs a `just mirror-refresh`.
+//! the port's Postgres is a scratch database that nothing else depends
+//! on. A wrong write costs a `just pg-reschema`.
 //!
-//! # Two databases, and why the writer will not touch the other one
+//! # Why it has its own variable
 //!
-//! `mirror` opens with `TRUNCATE`. A database used as a read-parity
-//! target must therefore only ever be written by `mirror`, or a sweep
-//! run after a write test reports the port's own writes as parity
-//! failures — and the next re-mirror silently destroys whatever the
-//! write tests built. Both failures look like bugs in something else.
-//!
-//! So the writer reads a *different* variable from the reader:
-//! [`WRITE_URL_ENV`] rather than `TEMPLEDB_URL`. Isolation by
-//! connection string rather than by `search_path`, because a wrong
-//! database name is loud and a wrong `search_path` is silent, and the
-//! operation on the other side of that mistake is `TRUNCATE`.
+//! Commands read SQLite and only SQLite; `open_ro` refuses to start
+//! with `TEMPLEDB_URL` set. The writer reads [`WRITE_URL_ENV`], so a
+//! URL left in the environment for something else is never written to.
 //!
 //! # The opt-in
 //!
@@ -163,8 +152,8 @@ pub fn write_target() -> Result<String> {
         Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_string()),
         _ => bail!(
             "no write target: set {WRITE_URL_ENV} to a Postgres URL.\n\
-             Deliberately not {}: that one names the read-parity target, \
-             which only `mirror` may write — it opens with TRUNCATE.",
+             Deliberately not {}: no command reads Postgres, and a \
+             write target has to be named on purpose.",
             crate::conn::URL_ENV
         ),
     }
@@ -206,9 +195,8 @@ mod tests {
         );
     }
 
-    /// The two variables are distinct names, which is the entire
-    /// mechanism keeping `TRUNCATE` away from the write scratch and the
-    /// writer away from the parity target.
+    /// The two variables are distinct names, which is what keeps the
+    /// writer off a database that some other program's URL names.
     #[test]
     fn the_write_url_is_not_the_read_url() {
         assert_ne!(WRITE_URL_ENV, crate::conn::URL_ENV);

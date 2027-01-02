@@ -34,20 +34,6 @@ pub enum Value {
     Real(f64),
     Text(String),
     Blob(Vec<u8>),
-    /// A set of integers, for `= ANY(?1)`.
-    ///
-    /// The one variant that is not a SQLite storage class. The BFS in
-    /// `entities.rs` fetches a whole level at a time and has to ask
-    /// "which of these several hundred ids", which SQLite can only
-    /// express as an `IN` list of that many placeholders. Postgres
-    /// takes the whole set as one `bigint[]`, which keeps the query
-    /// text constant across levels — so the prepared statement is
-    /// reused — and stops the server probing the index for the padding
-    /// an `IN` list needs to hit a cache-friendly width.
-    ///
-    /// Never produced by a query — no column reads back as this — so
-    /// `Row` has no getter for it. Parameters only.
-    IntSet(Vec<i64>),
 }
 
 impl Value {
@@ -60,7 +46,6 @@ impl Value {
             Value::Real(_) => "real",
             Value::Text(_) => "text",
             Value::Blob(_) => "blob",
-            Value::IntSet(_) => "integer set",
         }
     }
 }

@@ -13,7 +13,6 @@
 //! answer depends on which database it is pointed at, with nothing in
 //! the output to say so, is the failure this port exists to remove.
 
-use crate::dialect::Dialect;
 use crate::like::escape_like;
 use crate::store::Store;
 use crate::textsearch::{bm25, occurrences, snippet, CorpusStats, Query};
@@ -80,118 +79,23 @@ pub fn search_content(
 
     // One case-insensitive substring test per term, ANDed.
     //
-    // # The prefilter does not have to agree with the matcher
+    // This only has to be no narrower than the matcher. `textsearch` decides
+    // what matches and drops the rest. Both fold ASCII only, and a term
+    // holding a NUL makes the pattern `%`, which selects every row.
     //
-    // It only has to be *no narrower*. The authority on what matches is
-    // `textsearch`, which folds ASCII only; the prefilter may fold more
-    // and merely hand over candidates that the matcher then discards.
-    // That asymmetry is what lets the operator differ per dialect:
-    //
-    //   * SQLite's `LIKE` is already case-insensitive for ASCII, so it
-    //     matches the matcher exactly and needs no help.
-    //   * Postgres's `LIKE` is case-sensitive, so it reads a
-    //     pre-lowercased copy of the column instead.
-    //
-    // **On case the two are the same predicate, not one broader than
-    // the other** — this said that `lower()` folds the full Unicode
-    // range until 2026-12-21, which depends on a ctype the cluster this
-    // port owns does not have. See the measurement at the `tf` drop
-    // below. What does make the Postgres side broader is the escape:
-    // `text_lower` is generated from the *escaped* `content_text`, so a
-    // document holding U+0000 reads as holding a `'0'`. Broader is the
-    // safe direction for the candidate set and was the unsafe one for
-    // `df`; step 80 is that fix.
-    //
-    // The pre-lowercased column is also what makes this affordable on
-    // Postgres, and the two obvious alternatives were measured first:
-    // `ILIKE` on `content_text` costs 1,341 ms for `run` (the trigram
-    // index is not even used, because `%run%` is one trigram present in
-    // nearly every document, so a sequential scan wins and
-    // case-insensitive matching is slow per byte), and
-    // `LOWER(content_text) LIKE` costs 1,237 ms even for a rare term
-    // because the function call hides the column from the planner.
-    // Against `text_lower`, case-sensitive `LIKE` does `run` in 249 ms.
-    //
-    // # `CAST(?1 AS TEXT)`
-    //
-    // Not decoration. Postgres resolves a parameter's type from how it
-    // is used, and `$1 IS NULL` says nothing — it rejects the statement
-    // outright with "could not determine data type of parameter $1".
-    // `CAST` tells it, and `CAST(x AS TEXT)` is the spelling both
-    // engines accept; Postgres's own `?1::text` is a syntax error in
-    // SQLite. The predicate had been written the uncast way since
-    // before there was a Postgres backend to reject it.
-    //
-    // `?1` is the project filter so the per-term placeholders can be
-    // numbered from 2 without the count depending on whether a project
-    // was given.
-    // The column the prefilter reads is the one thing here that is not
-    // the same on both backends. `text_lower` is a generated column
-    // that only the mirror's schema has; SQLite reads the original,
-    // because its `LIKE` already folds case.
-    let filter_col = match store.dialect() {
-        Dialect::Sqlite => "cb.content_text",
-        Dialect::Postgres => "cb.text_lower",
-    };
+    // `?1` is the project filter, so the terms can be numbered from 2
+    // whether or not a project was given.
     let mut params: Vec<Value> = vec![Value::from(project)];
     let mut clauses = String::new();
     for (i, term) in query.terms.iter().enumerate() {
         clauses.push_str(&format!(
-            "\n            AND {filter_col} LIKE ?{} ESCAPE '\\'",
+            "\n            AND cb.content_text LIKE ?{} ESCAPE '\\'",
             i + 2
         ));
         // The term is a literal, not a pattern. `_` is in a third of
         // the identifiers in this corpus and LIKE would read it as "any
         // character", which is the same bug the README records for
         // `entity search` and `file ls`.
-        //
-        // On Postgres the pattern is additionally escaped the way the
-        // *stored* text is, because `text_lower` is generated from the
-        // escaped `content_text`. `pgtext::escape` leaves every other
-        // term untouched, so this is a no-op for real queries and
-        // correct for the ones it is not.
-        //
-        // **This comment used to say the prefilter "silently drops the
-        // candidate" without it, and that is wrong for both characters.**
-        // Measured 2026-12-18 by deleting this branch and running
-        // `tests/backend_parity.rs`'s five cases — 2 of 5 caught, and not
-        // the two the sentence predicted:
-        //
-        //   * **U+0001: nothing is dropped.** The escape maps U+0001 to
-        //     U+0001 `'1'`, so the raw introducer is still a substring of
-        //     the stored form and an unescaped `LIKE` still selects the
-        //     row. The prefilter merely gets broader, which this
-        //     function's own doctrine says is the safe direction — and
-        //     `textsearch` then narrows it correctly. Both NUL cases
-        //     fail; neither U+0001 case does.
-        //   * **U+0000: nothing is silent.** Postgres `text` cannot hold
-        //     a NUL, so an unescaped NUL term is rejected on the wire
-        //     with `invalid byte sequence for encoding "UTF8": 0x00`.
-        //     The arm fails loudly rather than answering wrongly.
-        //
-        // So the branch is load-bearing for U+0000 only, where it turns
-        // an error into an answer, and `argv` cannot carry a U+0000 — only
-        // a library caller reaches it. Kept because the cost is one
-        // `Cow::Borrowed` on every real term and the alternative is a
-        // crash on an input the function accepts.
-        //
-        // The LIKE escaping happens *after*, since U+0001 is not a LIKE
-        // metacharacter and the order would not matter — reading it in
-        // one direction only is clearer. That claim is measured too:
-        // applying the two in the reverse order is green on all five
-        // cases. The reason is that neither transform can disturb the
-        // other's alphabet: `pgtext::escape` never *introduces* a `%`,
-        // `_` or `\` — the only characters it writes that were not in
-        // its input are U+0001, `'0'` and `'1'` — and `escape_like`
-        // neither reads nor writes U+0000 or U+0001, while the `\` it
-        // does add is a character `escape` passes through untouched.
-        // "Never emits" was the wording here until 2026-12-19 and is
-        // false as written: `escape("50%")` returns `50%`. What the
-        // commutation needs is *introduces*, and that is what holds.
-        let term: &str = match store.dialect() {
-            Dialect::Sqlite => term,
-            Dialect::Postgres => &crate::pgtext::escape(term),
-        };
         params.push(Value::from(format!("%{}%", escape_like(term))));
     }
 
@@ -237,71 +141,13 @@ pub fn search_content(
             tf.push(hits.len());
             spans.extend(hits.into_iter().map(|at| (at, at + term.len())));
         }
-        // Not an edge case — this is where the prefilter being *broader*
-        // than the matcher gets reconciled. The matcher is the authority
-        // and it folds ASCII only, so a row the prefilter handed over
-        // and the matcher does not count is dropped here, and the two
-        // backends agree about the hit list.
-        //
-        // **What makes the Postgres prefilter broader is the escape, not
-        // the collation**, measured 2026-12-21 and the other way round
-        // from what this comment said until then. It said Postgres
-        // `ILIKE` folds the full Unicode range, so `search content
-        // ECOLE` hands over a file containing `école` and the branch is
-        // reachable on Postgres and dead on SQLite. Neither half of that
-        // survived measurement:
-        //
-        //   * The operator has not been `ILIKE` since this read moved
-        //     to `text_lower`, and `lower()` folds under the database's
-        //     ctype. The cluster this port owns is `initdb --no-locale`
-        //     — `datcollate` and `datctype` are both `C` — so
-        //     `lower('ÉCOLE')` is `École`, measured on PostgreSQL 18.6.
-        //     ASCII and nothing else, which is exactly what SQLite's
-        //     `LIKE` folds and exactly what `textsearch::fold` folds. On
-        //     *case* the two prefilters are the same predicate, not one
-        //     broader than the other.
-        //   * The escape is what makes it broader. `mirror` stores a
-        //     document's U+0000 as `U+0001 '0'`, so `text_lower` holds a
-        //     `'0'` the file does not, and the term `0` selects that row
-        //     on Postgres and not on SQLite. Reachable from a shell,
-        //     unlike every other input `pgtext` decides: `0` and `1` are
-        //     ordinary search terms.
-        //
-        // **Neither set contains the other**, and the first draft of
-        // this comment claimed Postgres's was always the superset. The
-        // containment argument for that direction holds: `escape` maps
-        // one character at a time, so it distributes over concatenation,
-        // and a term that is a substring of the raw text is a substring
-        // of the escaped text once the term is escaped too. What it
-        // misses is that a term carrying a U+0000 never reaches
-        // SQLite's `LIKE` intact — the pattern is a NUL-terminated
-        // string by the time the operator sees it, so `'%' || NUL ||
-        // '%'` truncates to `%` and selects the whole corpus. Measured
-        // on SQLite 3.53.3: `'abc' LIKE '%'||char(0)||'%'` is 1, and the
-        // pattern's `length()` is 1 against 3 bytes. So SQLite's
-        // prefilter is the broader one for a NUL term and the narrower
-        // one for a `'0'`.
-        //
-        // Which is why the fix below is the one it is: `df` is made a
-        // function of the matcher alone, so no containment claim has to
-        // hold in either direction.
+        // The prefilter may admit more than the matcher does: a term with a
+        // NUL selects every row. Those rows end here.
         if tf.contains(&0) {
             continue;
         }
-        // **`df` counts survivors, not candidate rows**, and the
-        // placement is the whole of step 80's fix.
-        //
-        // Counting it in the loop above — where it was until 2026-12-21
-        // — counted a row the prefilter admitted and the matcher then
-        // threw away. Since the Postgres prefilter is a strict superset
-        // of SQLite's, that is the one quantity in this function the two
-        // backends could still disagree about, and they did: a corpus of
-        // three documents where one holds a NUL, searched for `alpha 0`,
-        // gave `df` of `(2, 2)` on SQLite and `(3, 2)` on Postgres. Two
-        // equal-length documents with mirror-image term frequencies then
-        // ranked `a.rs, b.rs` on one engine and `b.rs, a.rs` on the
-        // other. See `tests/backend_parity.rs`'s
-        // `a-document-whose-escape-adds-the-term`.
+        // `df` counts survivors and not candidate rows, so that the score
+        // depends on the matcher alone.
         //
         // Below the drop, every survivor has a non-zero `tf` for every
         // term, so this adds 1 to every element and `idf` is a per-query
@@ -393,7 +239,7 @@ const FILE_NAME_LIMIT: usize = 100;
 ///
 /// Spelling it out is not tidiness. This port has two backends and the
 /// sweep compares them against each other: a Postgres sequential scan
-/// returns heap order, which after a `mirror` is insert order and after
+/// returns heap order, which after a bulk load is insert order and after
 /// anything else is not. Without a total key the two backends would
 /// disagree about which hundred rows `LIMIT 100` keeps, and `id` is the
 /// only total key this view carries that also reproduces Python.
@@ -493,174 +339,20 @@ pub fn search_files(
 /// truncates, Postgres's is a `numeric` that `CAST` rounds, and dividing
 /// in Rust avoids having to care.
 ///
-/// # The unit is bytes because characters are not available on one arm
-///
-/// This function measured **characters** until 2026-12-19 and the two
-/// backends disagreed about how many there were. The disagreement was a
-/// defect rather than a decision — the one this port knew about in a
-/// shipped command — and closing it is what moved the unit. Both halves
-/// of the old wrongness are worth keeping, because they are what rules
-/// the obvious repair out:
-///
-/// * **The escape expands.** The Postgres copy stores U+0000 and U+0001
-///   as two characters each ([`crate::pgtext`]), so `length()` there was
-///   `true_chars + introducers`.
-/// * **SQLite's `LENGTH` stops at the first NUL**, which is documented
-///   behaviour, so its answer was the characters *before* that NUL.
-///
-/// Measured per blob, the same `hash_sha256` read on both engines so the
-/// mirror's staleness is not in the figures. Every column is unchanged
-/// across 2026-12-18, 2026-12-19 (read twice) and 2026-12-20, because
-/// they are properties of three blobs rather than of a corpus that grows:
-///
-/// ```text
-/// blob       sqlite LENGTH   pg length   true chars   BOTH ARMS NOW
-/// 0b1f2a71       4,973,687   4,973,689    4,973,687       4,973,787
-/// 51a2fd1e       1,244,051   1,244,070    1,244,051       1,244,253
-/// ff4938cc          10,332      13,354       13,353          13,410
-/// ```
-///
-/// Over the searchable corpus the old disagreement was
-/// `19 x 3 + 3,022 x 1 = 3,079` characters. **Characters cannot be
-/// repaired in place.** The Postgres half can:
-/// `length(replace(content_text, chr(1), ''))` returns the `true chars`
-/// column exactly, verified against all three blobs. The SQLite half
-/// cannot, and that was measured rather than assumed — on SQLite 3.53.3,
-/// against a six-byte, five-character value whose second byte is NUL:
-///
-/// ```text
-/// expression                                    returns   wanted 5
-/// LENGTH(x)                                           1   stops at NUL
-/// substr(x, 2)                                       ''   stops at NUL
-/// replace(x, char(0), ' ')         x, byte-identical     needle is empty
-/// replace(x, CAST(x'00' AS TEXT), ' ')  x, byte-identical    likewise
-/// replace(CAST(x AS BLOB), x'00', x'20')  x, byte-identical  casts to text
-/// LENGTH(CAST(x AS BLOB))                             6   exact, in BYTES
-/// ```
-///
-/// `char(0)` and `CAST(x'00' AS TEXT)` both have `length()` 0 and
-/// `octet_length()` 1, so `replace` is handed a zero-length needle and
-/// returns its input unchanged — confirmed by `hex()` on the result, not
-/// by the length alone. There is no built-in that counts characters past
-/// a NUL, so a character count is available on one of this port's two
-/// backends and not the other.
-///
-/// Bytes are exact on both, which is the last line of that table and
-/// `octet_length(replace(content_text, chr(1), ''))` on Postgres —
-/// removing one introducer per escape sequence returns each escaped
-/// character to the single byte it was. **Measured over every blob the
-/// two copies share: 0 `(hash, bytes)` pairs disagree, against 3 for
-/// the two old expressions — the three blobs above and nothing else.**
-///
-/// The two numerators are the durable half and the denominator is not,
-/// so the denominator is deliberately not in that sentence. It is the
-/// count of text blobs the two copies have in common, which is bounded
-/// by whatever the last `just mirror-refresh` copied: 8,096 on
-/// 2026-12-19, and on 2026-12-20 **8,096 before a refresh and 8,175
-/// after it** — the live file had moved +79 and the stale mirror was
-/// the limiting side. Recount it rather than quoting one, with
-/// `SELECT count(*) FROM content_blobs WHERE content_text IS NOT NULL`
-/// on either copy. 0 and 3 were read on all three.
-///
-/// And the same four expressions run as *this whole query*, over the
-/// live corpus with the mirror freshly refreshed, which is what makes
-/// the per-blob result a statement about `corpus_stats` and not only
-/// about `content_blobs`. 2026-12-20, 2,591 documents on both arms:
-///
-/// ```text
-///                 SQLite        Postgres      difference
-/// new (bytes) 59,865,802      59,865,802               0
-/// old         59,477,320      59,480,399           3,079
-/// ```
-///
-/// 3,079 is the figure step 78 predicted from the three blobs and their
-/// multiplicities, `19 x 3 + 3,022 x 1`. **This is the first time the
-/// two arms have been measured against each other over the live corpus
-/// with both copies current** — step 78's pair was read off a mirror
-/// that had drifted, which is why its two totals also disagreed about
-/// how many documents there were.
-///
-/// # What this changes, and it is not only the three blobs
-///
-/// Bytes are not characters for any file with a multi-byte character in
-/// it, so `avg_len` moves corpus-wide and not just on the three. On the
-/// numbers above, the SQLite arm's `avg_len` goes from 22,955.35 to
-/// 23,105.29 — **+388,482 over the corpus, against the 3,079 the defect
-/// itself was worth, so the unit change is 126 times the size of the
-/// bug it closes**.
-///
-/// That ratio is two numerators over one denominator on purpose. Written
-/// as percentages it is 0.65% against 0.0052%, whose quotient is 125 and
-/// not 126: both percentages round before dividing, and the corpus they
-/// round over grows daily. The two counts do not.
-///
-/// *And "characters" throughout names what the old code reported rather
-/// than the truth: the old SQLite total is short of the real character
-/// count by the 3,021 characters past `ff4938cc`'s NUL.*
-///
-/// What it buys is that the two backends now compute **identical** BM25
-/// scores rather than close ones. `docs`, this sum, `tf`, `df` and the
-/// per-document length are then all equal across the arms — the last
-/// three because they are computed in Rust over text
-/// [`crate::pgtext::unescape`]d on the way out of Postgres.
-///
-/// That last point is also why agreeing on the *escaped* length — the
-/// cheaper repair, and the one this port's own README nominated as the
-/// design question — is wrong. The per-document length is measured in
-/// Rust on unescaped text; an escaped corpus total would make `avg_len`
-/// and the `|D|` it normalises two different units on **both** arms, to
-/// fix a disagreement between them.
-///
-/// # The one way this can still be wrong
-///
-/// `replace(content_text, chr(1), '')` assumes every U+0001 in the
-/// mirror is an escape introducer, which holds for anything
-/// [`crate::pgtext::escape`] wrote and not for a foreign write. That is
-/// the same fault domain [`crate::pgtext::unescape`] already documents
-/// and accepts, and a foreign writer would corrupt the text itself long
-/// before it mattered to a length.
+/// Bytes and not characters: SQLite's `LENGTH` of a text stops at the
+/// first NUL, and no built-in counts characters past one. `LENGTH` of a
+/// BLOB is exact. The length of each document is measured in bytes too.
 pub fn corpus_stats(store: &dyn Store) -> Result<CorpusStats> {
-    // The dialect split `summary.rs` uses for `instr`/`strpos`, and for
-    // a sharper reason: these two expressions are not spellings of one
-    // thing, they are two routes to the original file's byte count from
-    // two different stored forms. SQLite holds the bytes and cannot
-    // count their characters; Postgres holds an escaped copy and can
-    // count either, once the introducers are gone.
-    //
-    // The contrast that sentence draws is **weaker than it was written
-    // to be**, and step 81 is why. `instr`/`strpos` really are one
-    // spelling — same argument order, same 1-based result, same 0 for
-    // absent, measured — but the *expressions* built on them are not:
-    // `substr(x, 1, pos - 1)` takes a negative length when the
-    // separator is absent, which SQLite returns `''` for and Postgres
-    // refuses outright, and SQLite's `substr` additionally truncates at
-    // an embedded NUL where its own `instr` does not. So that split is
-    // two routes to one answer in the same sense this one is. See
-    // `summary.rs`'s `hygiene`.
-    let len_expr = match store.dialect() {
-        // `LENGTH` of a BLOB is bytes and is not NUL-terminated. The
-        // cast is what makes it a blob; without it this is the character
-        // count that stops at the first NUL.
-        Dialect::Sqlite => "LENGTH(CAST(cb.content_text AS BLOB))",
-        // One introducer per escaped character, each one byte, so
-        // removing them turns the stored octet count back into the
-        // original's. `OCTET_LENGTH` and not `LENGTH`: after the
-        // `replace` the two still differ by every multi-byte character
-        // in the file.
-        Dialect::Postgres => "OCTET_LENGTH(REPLACE(cb.content_text, CHR(1), ''))",
-    };
     let row = store
         .query_opt(
-            &format!(
-                "SELECT COUNT(*),
-                        CAST(COALESCE(SUM({len_expr}), 0) AS BIGINT)
+            "SELECT COUNT(*),
+                        CAST(COALESCE(SUM(LENGTH(CAST(cb.content_text AS BLOB))), 0) AS BIGINT)
                    FROM file_contents fc
                    JOIN project_files pf ON pf.id = fc.file_id
                    JOIN content_blobs cb ON cb.hash_sha256 = fc.content_hash
                   WHERE fc.is_current = 1
                     AND pf.status = 'active'
-                    AND cb.content_text IS NOT NULL"
-            ),
+                    AND cb.content_text IS NOT NULL",
             &[],
         )
         .context("measuring the corpus")?;

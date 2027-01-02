@@ -170,7 +170,7 @@ fn value_from_pg(row: &postgres::Row, i: usize, ty: &Type) -> Result<Value> {
         // is a no-op and allocation-free for text with no U+0000 and no
         // U+0001, which is every row but three.
         //
-        // This is also what keeps `statediff`'s cross-backend digest
+        // This is also what keeps a cross-backend digest
         // meaningful: the digest hashes rows read through `Store`, so it
         // sees the original text on both backends rather than the
         // stored form on one.
@@ -232,12 +232,6 @@ impl ToSql for Value {
             },
             Value::Text(s) => s.to_sql(ty, out),
             Value::Blob(b) => b.to_sql(ty, out),
-            // `bigint[]`, for `= ANY($1)`. This is the variant that
-            // makes the level-batched BFS worth doing on Postgres: one
-            // parameter whatever the frontier's width, so the query
-            // text never changes and the prepared statement is reused
-            // across every level.
-            Value::IntSet(v) => v.to_sql(ty, out),
         }
     }
 

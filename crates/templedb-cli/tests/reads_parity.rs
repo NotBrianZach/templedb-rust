@@ -525,6 +525,28 @@ fn without_new_session(text: &str) -> String {
         .collect()
 }
 
+/// What each of `count` runs finds wrong, four at a time.
+fn in_lanes(count: usize, compare: impl Fn(usize) -> Option<String> + Sync) -> Vec<String> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let lane = || {
+        let mut wrong = Vec::new();
+        loop {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n >= count {
+                return wrong;
+            }
+            wrong.extend(compare(n));
+        }
+    };
+    std::thread::scope(|s| {
+        let lanes: Vec<_> = (0..4).map(|_| s.spawn(lane)).collect();
+        lanes
+            .into_iter()
+            .flat_map(|l| l.join().expect("a lane panicked"))
+            .collect()
+    })
+}
+
 /// Python stores what it scans, so every run has a database of its own.
 #[test]
 #[ignore = "needs the installed templedb on PATH as the reference implementation"]
@@ -572,24 +594,7 @@ fn vcs_status_answers_as_python_does() {
             )
         })
     };
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let wrong: Vec<String> = std::thread::scope(|s| {
-        let lane = || {
-            let mut wrong = Vec::new();
-            loop {
-                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(case) = runs.get(n) else {
-                    return wrong;
-                };
-                wrong.extend(compare(n, case));
-            }
-        };
-        let lanes: Vec<_> = (0..4).map(|_| s.spawn(lane)).collect();
-        lanes
-            .into_iter()
-            .flat_map(|l| l.join().expect("a lane panicked"))
-            .collect()
-    });
+    let wrong = in_lanes(runs.len(), |n| compare(n, &runs[n]));
     let _ = std::fs::remove_dir_all(&root);
     assert!(
         wrong.is_empty(),
@@ -598,4 +603,223 @@ fn vcs_status_answers_as_python_does() {
         wrong.join("\n\n")
     );
     eprintln!("vcs status: {} runs, two binaries each", runs.len());
+}
+
+/// What `graph who-uses` reads beyond [`SCHEMA`], with the live indexes:
+/// no query there has an `ORDER BY`, so they decide the order.
+const GRAPH_SCHEMA: &str = "
+CREATE INDEX idx_file_contents_hash ON file_contents(content_hash);
+CREATE INDEX idx_file_contents_file_id ON file_contents(file_id);
+CREATE INDEX idx_file_contents_current ON file_contents(is_current);
+CREATE UNIQUE INDEX one_current ON file_contents(file_id, is_current);
+CREATE INDEX idx_project_files_project_id ON project_files(project_id);
+CREATE INDEX idx_project_files_status ON project_files(status);
+CREATE TABLE environment_variables (
+    id INTEGER PRIMARY KEY, scope_type TEXT NOT NULL, scope_id INTEGER,
+    var_name TEXT NOT NULL, var_value TEXT, is_secret BOOLEAN DEFAULT 0,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(scope_type, scope_id, var_name));
+CREATE INDEX idx_environment_variables_scope ON environment_variables(scope_type, scope_id);
+CREATE INDEX idx_environment_variables_name ON environment_variables(var_name);
+CREATE TABLE secret_blobs (
+    id INTEGER PRIMARY KEY, secret_name TEXT NOT NULL, secret_blob BLOB NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE project_secret_blobs (
+    project_id INTEGER NOT NULL, secret_blob_id INTEGER NOT NULL,
+    profile TEXT NOT NULL DEFAULT 'default',
+    PRIMARY KEY (project_id, secret_blob_id, profile));
+CREATE INDEX idx_project_secret_blobs_secret ON project_secret_blobs(secret_blob_id);
+CREATE TABLE code_symbols (
+    id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, project_id INTEGER NOT NULL,
+    symbol_type TEXT NOT NULL, symbol_name TEXT NOT NULL,
+    qualified_name TEXT NOT NULL, UNIQUE(file_id, qualified_name));
+CREATE INDEX idx_code_symbols_project ON code_symbols(project_id);
+CREATE INDEX idx_code_symbols_name ON code_symbols(symbol_name);
+CREATE TABLE file_dependencies (
+    id INTEGER PRIMARY KEY, parent_file_id INTEGER NOT NULL,
+    dependency_file_id INTEGER NOT NULL, dependency_type TEXT NOT NULL,
+    UNIQUE(parent_file_id, dependency_file_id, dependency_type));
+CREATE INDEX idx_file_dependencies_parent ON file_dependencies(parent_file_id);
+CREATE INDEX idx_file_dependencies_dependency ON file_dependencies(dependency_file_id);
+CREATE TABLE graph_query_log (
+    id INTEGER PRIMARY KEY, command TEXT NOT NULL, target_kind TEXT,
+    target_key TEXT, project_slug TEXT, args_json TEXT,
+    executed_at TEXT NOT NULL DEFAULT (datetime('now')));
+";
+
+/// More of each kind than is listed, and hashes in another order than ids.
+/// `V01` to `V05` were asked for once, each in another age bracket and
+/// half a day from its edge; `V21` often, but 20 come before it.
+/// `V20` was not asked for and has enough projects to pass `V02`.
+const GRAPH_ROWS: &str = "
+CREATE TEMP TABLE n AS
+    WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 59) SELECT i FROM n;
+INSERT INTO content_blobs (hash_sha256, content_text, content_type, file_size_bytes)
+    SELECT printf('n-%02d', i * 37 % 60), 'a needle, 100% a-b \u{e9} ' || i, 'text', 20 FROM n;
+INSERT INTO project_files (id, project_id, file_type_id, file_path, file_name, status)
+    SELECT 100 + i, 1 + i % 2, 1, 'n/f' || (59 - i) || '.py', 'f.py',
+           CASE i WHEN 7 THEN 'deleted' ELSE 'active' END FROM n;
+INSERT INTO file_contents (file_id, content_hash, file_size_bytes)
+    SELECT 100 + i, printf('n-%02d', i * 37 % 60), 20 FROM n;
+INSERT INTO code_symbols (file_id, project_id, symbol_type, symbol_name, qualified_name)
+    SELECT 100 + i, 1 + i % 2, 'function', 'sym_' || (i * 7 % 25), 'q' FROM n WHERE i < 25;
+INSERT INTO file_dependencies (parent_file_id, dependency_file_id, dependency_type)
+    SELECT 159 - i, 100 + i, 'imports' FROM n WHERE i < 25;
+INSERT INTO environment_variables (scope_type, scope_id, var_name, var_value, updated_at) VALUES
+    ('project', 2, 'B_KEY', NULL, '2026-01-01'), ('project', 1, 'B_KEY', '', '2026-01-02'),
+    ('project', 1, 'A_KEY', 'q\"b\\' || char(9) || '\u{e9}\u{1f600}', '2026-01-03'),
+    ('global', 1, 'G_KEY', 'not listed', '2026-01-04'), ('project', 99, 'LOST_KEY', 'x', '2026-01-04');
+INSERT INTO environment_variables (scope_type, scope_id, var_name, updated_at)
+    SELECT 'global', i, printf('V%02d', i), printf('2025-01-%02d', 31 - i) FROM n WHERE i BETWEEN 1 AND 21;
+INSERT INTO environment_variables (scope_type, scope_id, var_name)
+    SELECT 'global', 100 + i, 'V20' FROM n WHERE i < 14;
+INSERT INTO graph_query_log (command, target_kind, target_key, executed_at) VALUES
+    ('graph.who-uses', 'env_var', 'V05', datetime('now', '-3 days', '-12 hours')),
+    ('graph.who-uses', 'env_var', 'V04', datetime('now', '-13 days', '-12 hours')),
+    ('graph.who-uses', 'env_var', 'V03', datetime('now', '-30 days', '-12 hours')),
+    ('graph.who-uses', 'env_var', 'V02', datetime('now', '-89 days', '-12 hours')),
+    ('graph.who-uses', 'env_var', 'V01', datetime('now', '-90 days', '-12 hours')),
+    ('graph.deps', 'env_var', 'V06', datetime('now')), ('graph.who-uses', NULL, 'V07', datetime('now')),
+    ('graph.who-uses', 'env_var', NULL, datetime('now')), ('graph.who-uses', 'secret', 'S_TWO', datetime('now'));
+INSERT INTO graph_query_log (command, target_kind, target_key) SELECT 'graph.who-uses', 'env_var', 'V21' FROM n;
+INSERT INTO secret_blobs (id, secret_name, secret_blob, updated_at) VALUES
+    (1, 'S_KEY', x'00', '2026-01-01'), (2, 'S_TWO', x'00', '2026-01-02'), (3, 'S_KEY', x'00', '2026-01-03');
+INSERT INTO project_secret_blobs VALUES (2, 1, 'default'), (1, 1, 'default'), (1, 1, 'prod'), (1, 2, 'default');
+";
+
+/// The last two run with none of [`GRAPH_ROWS`].
+const GRAPH_CASES: &[(&[&str], i32)] = &[
+    (&["graph", "who-uses", "needle"], 0),
+    (&["graph", "who-uses", "needle", "--json"], 0),
+    (&["graph", "who-uses", "NEEDLE", "--json"], 0),
+    (&["graph", "who-uses", "key"], 0),
+    (&["graph", "who-uses", "--json", "key"], 0),
+    (&["--json", "graph", "who-uses", "key"], 0),
+    (&["graph", "who-uses", "sym_"], 0),
+    (&["graph", "who-uses", "sym_", "--json"], 0),
+    (&["graph", "who-uses", "n/f"], 0),
+    (&["graph", "who-uses", "n/f", "--json"], 0),
+    (&["graph", "who-uses", "0% a_b", "--json"], 0),
+    (&["graph", "who-uses", "\u{e9} 5", "--json"], 0),
+    (&["graph", "who-uses", "\u{c9} 5"], 0),
+    (&["graph", "who-uses", "-5"], 0),
+    (&["graph", "who-uses", "it's nowhere"], 0),
+    (&["graph", "who-uses", "it's nowhere", "--json"], 0),
+    (&["graph", "who-uses"], 0),
+    (&["graph", "who-uses", ""], 0),
+    (&["graph", "who-uses", "--json"], 0),
+    (&["graph", "who-uses", "-x"], 2),
+    (&["graph", "who-uses", "a", "b"], 2),
+    (&["graph"], 2),
+    (&["graph", "who-uses"], 0),
+    (&["graph", "who-uses", "one", "--json"], 0),
+];
+
+/// Python stores the question, so every run has a database of its own.
+#[test]
+#[ignore = "needs the installed templedb on PATH as the reference implementation"]
+fn graph_who_uses_answers_as_python_does() {
+    let root = std::env::temp_dir().join(format!("tdb-graph-reads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("the scratch root");
+    let cases = GRAPH_CASES.len();
+    let wrong = in_lanes(2 * cases, |n| {
+        let (session, (args, status)) = (SESSIONS[n / cases], GRAPH_CASES[n % cases]);
+        let [py, rs] = [("templedb", "py"), (RS, "rs")].map(|(bin, side)| {
+            let path = root.join(format!("{n}-{side}.sqlite"));
+            let db = rusqlite::Connection::open(&path).expect("a new database");
+            db.execute_batch(SCHEMA).expect("the schema");
+            db.execute_batch(GRAPH_SCHEMA).expect("the schema");
+            db.execute_batch(ROWS).expect("the rows");
+            if n % cases < cases - 2 {
+                db.execute_batch(GRAPH_ROWS).expect("the rows");
+            }
+            drop(db);
+            let before = std::fs::read(&path).expect("the database");
+            let ran = run(bin, &path, args, session);
+            let same = before == std::fs::read(&path).expect("the database");
+            assert!(side == "py" || same, "{args:?} wrote to the database");
+            ran
+        });
+        (py.0 != Some(status) || (py.0, &py.1) != (rs.0, &rs.1)).then(|| {
+            format!(
+                "{args:?}, session {session:?}: expected {status}\n\
+                 --- python {:?}\n{}{}--- port {:?}\n{}{}",
+                py.0, py.1, py.2, rs.0, rs.1, rs.2
+            )
+        })
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        wrong.is_empty(),
+        "{} disagree:\n\n{}",
+        wrong.len(),
+        wrong.join("\n\n")
+    );
+    eprintln!("graph who-uses: {} runs, two binaries each", 2 * cases);
+}
+
+/// Beside these, each word that can follow `templedb` is asked for.
+const SCHEMA_CASES: &[(&[&str], i32)] = &[
+    (&["admin", "schema"], 0),
+    (&["--json", "admin", "schema"], 0),
+    (&["admin", "schema", "vcs", "session", "list"], 0),
+    (&["admin", "schema", "--", "vcs", "status"], 0),
+    (&["admin", "schema", ""], 1),
+    (&["admin", "schema", "vcs status"], 1),
+    (&["admin", "schema", "vcs", "status", "-5"], 1),
+    (&["admin", "schema", "\u{e9} \"\u{1f600}\n"], 1),
+    (&["admin", "schema", "vcs", "--json"], 2),
+];
+
+/// A refusal is JSON on stderr, so that is compared too. The port gets a
+/// path with no database and has to leave it so.
+#[test]
+#[ignore = "needs the installed templedb on PATH as the reference implementation"]
+fn admin_schema_answers_as_python_does() {
+    let root = std::env::temp_dir().join(format!("tdb-schema-reads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("the scratch root");
+    let (_, all, _) = run(
+        "templedb",
+        &root.join("all.sqlite"),
+        SCHEMA_CASES[0].0,
+        None,
+    );
+    let mut groups: Vec<&str> = all
+        .lines()
+        .filter_map(|line| line.strip_prefix("      \"command\": \"templedb "))
+        .filter_map(|rest| rest.split([' ', '"']).next())
+        .collect();
+    groups.dedup();
+    assert!(groups.len() > 30, "only {groups:?}");
+    let mut cases: Vec<(Vec<&str>, i32)> = SCHEMA_CASES
+        .iter()
+        .map(|(args, status)| (args.to_vec(), *status))
+        .collect();
+    cases.extend(groups.iter().map(|g| (vec!["admin", "schema", *g], 0)));
+    let none = root.join("none.sqlite");
+    let wrong = in_lanes(cases.len(), |n| {
+        let (args, status) = &cases[n];
+        let session = SESSIONS[n % 2];
+        let py = run("templedb", &root.join(format!("{n}.sqlite")), args, session);
+        let rs = run(RS, &none, args, session);
+        let same = (py.0, &py.1) == (rs.0, &rs.1) && (*status != 1 || py.2 == rs.2);
+        (py.0 != Some(*status) || !same).then(|| {
+            let line = py.1.lines().zip(rs.1.lines()).find(|(p, r)| p != r);
+            format!(
+                "{args:?}: expected {status}, python {:?} {}, port {:?} {}, first line {line:?}",
+                py.0, py.2, rs.0, rs.2
+            )
+        })
+    });
+    assert!(!none.exists(), "the port made a database");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        wrong.is_empty(),
+        "{} disagree. If Python's commands have changed, run `just commands-json`:\n\n{}",
+        wrong.len(),
+        wrong.join("\n\n")
+    );
+    eprintln!("admin schema: {} runs, two binaries each", cases.len());
 }

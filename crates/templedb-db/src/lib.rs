@@ -86,21 +86,13 @@ mod intent;
 mod invocation;
 mod like;
 mod materialize;
-mod mirror;
-// `pub` for one reason: `tests/backend_parity.rs`'s search half has to
-// build the Postgres arm's corpus the way `mirror` really builds it, and
-// the only faithful way to do that is to call the function `mirror`
-// calls. A hand-rolled copy of the encoding in the fixture would make the
-// comparison agree with its own mistake — step 62's blind spot, where one
-// declaration rendered both sides of a byte-diff.
-pub mod pgtext;
+mod pgtext;
 mod projects;
 mod retype;
 mod scan;
 mod search;
 mod session;
 mod source;
-mod statediff;
 mod status;
 mod store;
 mod summary;
@@ -109,6 +101,7 @@ mod tree;
 mod treecommit;
 mod value;
 mod vcs;
+mod whouses;
 mod workingstate;
 mod writer;
 
@@ -174,7 +167,7 @@ pub use conflict::{
     prompt as strategy_prompt, refuse_revert_lines, unresolved_conflicts, Conflict, ConflictKind,
     Decision, Mojibake, Prompt, Strategy,
 };
-pub use conn::{db_path, open_ro, target, Target, URL_ENV};
+pub use conn::{db_path, open_ro, URL_ENV};
 // Ahead of the CLI, like `tree`'s exports and for the same reason: this
 // is `_scan_changes`'s content record, and the moment to establish what
 // a stored hash is a hash *of* is before a write depends on the wrong
@@ -250,9 +243,6 @@ pub use materialize::{
     ExecSource, Failure as MaterializeFailure, Materialized, Outcome as MaterializeOutcome,
     Payload, Plan, Reason, Refusal as MaterializeRefusal, Removal, Swept, Write,
 };
-pub use mirror::{
-    check_freshness, mirror, Drift, FreshnessReport, TableReport, MIRRORED_TABLES, READ_SUBSET_DDL,
-};
 pub use projects::{
     list_projects, list_projects_filtered, project_detail, Project, ProjectDetail, ProjectFilter,
 };
@@ -286,7 +276,6 @@ pub use session::{
     SESSION_ID_ENV, SESSION_NAME_ENV,
 };
 pub use source::{revisions, snapshot, snapshot_body, Revision, Snapshot, SnapshotBody};
-pub use statediff::{capture, compare, diff, DbState, TableDelta, TableState};
 pub use textsearch::CorpusStats;
 // `vcs status`'s reads. The command arrived in step 103; what follows was
 // written before it. The third export
@@ -393,6 +382,7 @@ pub use vcs::{
     BranchEntry, CommitContent, CommitDetail, CommitEntry, ContentVersion, FileChange, LastScan,
     Visibility, WorkingFile,
 };
+pub use whouses::{suggestions, who_uses, Suggestion, Uses};
 pub use workingstate::{
     detect_changes, render as render_refresh, Counts as RefreshCounts, Detection, Effect, Refresh,
     StagedRow, StaleFile, StateRecord, REPORT_SAMPLE,

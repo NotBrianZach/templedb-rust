@@ -227,8 +227,8 @@ pub enum Purpose {
 /// purposes — and before this clause the Postgres arm returned the other
 /// one for all three. Live exposure is still **0**: 0 rows have a NULL
 /// or blank `checkout_at`, re-measured 2026-12-24, and the live column
-/// is `TEXT NOT NULL DEFAULT (datetime('now'))`. The seventh case table
-/// in `backend_parity.rs` is what holds it, over the NULL the live
+/// is `TEXT NOT NULL DEFAULT (datetime('now'))`. The last case table
+/// in `generated_reads.rs` is what holds it, over the NULL the live
 /// database cannot store.
 pub fn active(store: &dyn Store, project_id: i64) -> Result<Vec<Checkout>> {
     let rows = store

@@ -50,17 +50,6 @@ const BIN: &str = env!("CARGO_BIN_EXE_templedb-rs");
 /// for which a *diff against Python* is not a defined operation.
 const UNSWEEPABLE: &[(&str, &str)] = &[
     (
-        "mirror",
-        "copies the read subset into a Postgres this port owns. Python has no \
-         equivalent command, so there is nothing to diff against, and running it \
-         would TRUNCATE the parity target mid-sweep.",
-    ),
-    (
-        "state",
-        "the port's own state-diff harness. Python has no equivalent; its output is \
-         a digest per table and exists to be compared against another run of itself.",
-    ),
-    (
         "drift",
         "the tree-against-database direction report, and a name only this port has. \
          `templedb drift --help` fails on the other side, so there is nothing to diff. \
@@ -89,8 +78,7 @@ const UNSWEEPABLE: &[(&str, &str)] = &[
          halves are verified elsewhere and neither is a stdout diff: the plan and \
          the effect are pinned against CPython in tests/tree_parity.rs, the effect \
          by materialising two trees in two HOMEs and comparing them entry for \
-         entry. Running it in the sweep would also write a directory mid-sweep, \
-         which is the `mirror` objection one layer out.",
+         entry. Running it in the sweep would also write a directory mid-sweep.",
     ),
     (
         "file set",
@@ -124,6 +112,12 @@ const UNSWEEPABLE: &[(&str, &str)] = &[
         "vcs status",
         "Python stores the scan it makes and opens a session when it finds none, so \
          running it here would write to the live database. Compared on generated ones \
+         in tests/reads_parity.rs. Its flag surface is swept.",
+    ),
+    (
+        "graph who-uses",
+        "Python stores each question in `graph_query_log`, which ranks what it suggests, \
+         so running it here would write to the live database. Compared on generated ones \
          in tests/reads_parity.rs. Its flag surface is swept.",
     ),
     (
@@ -426,13 +420,7 @@ fn the_flag_surface_stage_covers_every_command_python_also_has() {
     //   verdict word alone at `checkout-forget`, and two counts each at
     //   the prune and at `vcs_service` — different pairs. The answer
     //   has a counterpart; the command does not.
-    let no_counterpart = [
-        "mirror",
-        "state",
-        "vcs commit-staged",
-        "materialize",
-        "drift",
-    ];
+    let no_counterpart = ["vcs commit-staged", "materialize", "drift"];
 
     let mut missing = Vec::new();
     for leaf in leaf_commands() {

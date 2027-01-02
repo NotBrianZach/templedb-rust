@@ -20,6 +20,9 @@ use templedb_db::{Direction, ProjectLookup, SnapshotBody};
 
 mod drift_view;
 mod front;
+mod graph_cmd;
+mod json;
+mod schema_cmd;
 mod status_cmd;
 mod summary_view;
 mod table;
@@ -58,6 +61,11 @@ enum Command {
     Entity {
         #[command(subcommand)]
         command: EntityCmd,
+    },
+    /// Queries across projects. **`who-uses` only.**
+    Graph {
+        #[command(subcommand)]
+        command: GraphCmd,
     },
     /// Search file contents and metadata
     Search {
@@ -137,47 +145,8 @@ enum Command {
         #[command(subcommand)]
         command: IntentCmd,
     },
-    /// Copy the read subset from SQLite into a Postgres database.
+    /// Administration — the two subcommands of it this port has.
     ///
-    /// The one write path in this binary, and it writes only to the
-    /// destination: SQLite is read through the same read-only handle
-    /// every other command uses, so the Python implementation's
-    /// exclusive authority over the live file is untouched. The mirror
-    /// is a read replica and a parity target, and is exactly as stale
-    /// as the last run of this command.
-    Mirror {
-        /// Postgres connection string for the destination.
-        #[arg(long = "to", value_name = "URL")]
-        to: String,
-        /// Run the read-subset DDL before copying.
-        ///
-        /// Off by default because it is the destructive half: on an
-        /// existing mirror the `CREATE TABLE`s fail and nothing is
-        /// copied, which is the right outcome for a typo'd URL.
-        #[arg(long)]
-        create_schema: bool,
-        /// Report whether the mirror is still current, and copy
-        /// nothing.
-        ///
-        /// Compares the row counts `mirror` recorded against the live
-        /// SQLite and exits 4 if they disagree. Exists because a stale
-        /// mirror does not announce itself: on 2026-10-16 a `publish`
-        /// added rows and the cross-backend sweep went from 40 of 40
-        /// identical to six differences, every one of them replication
-        /// lag rather than a bug in this port. Six rows of parity
-        /// failure is a very convincing way to be wrong.
-        ///
-        /// Catches inserts and deletes, not updates in place. See
-        /// `compare_counts`.
-        #[arg(long, conflicts_with = "create_schema")]
-        check: bool,
-    },
-    /// Administration — the one subcommand of it this port has.
-    ///
-    /// A family with a single leaf, which is how `doctor` is shaped here
-    /// too: `admin` upstream has ten subcommands and nine of them
-    /// (`status`, `which`, `db`, `cache`, `schema`, `bootstrap`,
-    /// `gitserver`, `checkout-forget`, `lock-checkouts`) are unported.
     /// The family exists rather than a top-level `checkout-gc` because
     /// the name a user types has to be the name upstream takes.
     Admin {
@@ -200,8 +169,8 @@ enum Command {
     /// `templedb materialize`. `materialize_from_db` is a service method
     /// with five callers — `publish run`, `project checkout`, `nixos`,
     /// `deploy_ops` and `new_machine` — none of them ported. So this is
-    /// the fourth command here with no counterpart, after `mirror`,
-    /// `state` and `vcs commit-staged`, and it is in
+    /// another command here with no counterpart, like
+    /// `vcs commit-staged`, and it is in
     /// `sweep_coverage.rs`'s allow-list for that reason.
     ///
     /// **`--root` is required and the canonical path is refused.** The
@@ -330,27 +299,6 @@ enum Command {
         #[arg(long)]
         allow_conflicts: bool,
     },
-    /// Digest every mirrored table, for comparison across a write.
-    ///
-    /// The state-diff harness the write-path design document asks for,
-    /// in the only form a shell needs: one line per table, `rows` and
-    /// a 128-bit digest, deterministic and ordered by the table list.
-    /// Capture before and after a mutation and `diff` the two files.
-    ///
-    /// Reads whichever backend the environment selects, so the two
-    /// captures can come from different engines — which is the point.
-    /// `mirror` at a known instant, let Python write to SQLite and the
-    /// port write to its Postgres, and compare. The digest is
-    /// order-independent precisely so the two engines' disagreement
-    /// about TEXT collation cannot show up as a false difference.
-    ///
-    /// Unlike `mirror --check`, this catches an update in place: a
-    /// flipped `is_current` leaves every row count alone and changes
-    /// the digest.
-    ///
-    /// Reads every row of the subset, `content_blobs` included. It is
-    /// not cheap and is not meant to be run in a loop.
-    State,
     /// Which way this tree and the database disagree, per file.
     ///
     /// The *caller* for `classify_edit_tree`, which has been in this
@@ -413,6 +361,22 @@ enum Command {
         /// `summary_view.rs`.
         #[arg(long)]
         no_color: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum GraphCmd {
+    /// Find which projects name, store or contain a string.
+    ///
+    /// Looks at the names of environment variables, secrets and symbols,
+    /// at file contents and at the paths of files that depend on each
+    /// other. `%` and `_` are wildcards. At most 50 files are listed.
+    WhoUses {
+        /// Secret, variable or any text; without one, lists names to try
+        #[arg(allow_negative_numbers = true)]
+        name: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1117,6 +1081,12 @@ enum AdminCmd {
         #[arg(long, short)]
         force: bool,
     },
+    /// Describe the commands of the Python `templedb` as JSON.
+    Schema {
+        /// A command, each word an argument; without one, lists them all
+        #[arg(value_name = "COMMAND", allow_negative_numbers = true)]
+        command_path: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1504,73 +1474,24 @@ fn run(cli: Cli) -> Result<i32> {
     let has_json = matches!(
         &cli.command,
         Command::Vcs {
-            command: VcsCmd::Status { .. }
-        }
+            command: VcsCmd::Status { .. } // It has a `--json` of its own. Python ignores this one there.
+        } | Command::Graph { .. }
+            | Command::Admin {
+                cmd: AdminCmd::Schema { .. }
+            }
     );
     if cli.json && !has_json {
         anyhow::bail!("--json is not supported for this command yet, only for `vcs status`");
     }
-    // `mirror` is handled before the read store is opened, because it
-    // is the one command that does not read through the backend the
-    // environment selects — it always goes SQLite -> Postgres. Opening
-    // the environment's store first would make `mirror --to <url>`
-    // fail whenever `TEMPLEDB_URL` happened to be set, which is
-    // precisely when someone is working on the mirror.
-    if let Command::Mirror {
-        to,
-        create_schema,
-        check,
+    // It describes the program and reads no database.
+    if let Command::Admin {
+        cmd: AdminCmd::Schema { command_path },
     } = &cli.command
     {
-        let src = templedb_db::SqliteStore::open_ro(&templedb_db::db_path()?)?;
-        if *check {
-            let report = templedb_db::check_freshness(&src, to)?;
-            match &report.copied_at {
-                None => {
-                    eprintln!(
-                        "mirror has no provenance: it predates `--check`, so it cannot\n\
-                         vouch for itself. Re-run `mirror` to record one."
-                    );
-                    return Ok(4);
-                }
-                Some(at) => println!("mirrored at {at}"),
-            }
-            if report.drift.is_empty() {
-                println!(
-                    "fresh: all {} tables match the source",
-                    templedb_db::MIRRORED_TABLES
-                );
-                return Ok(0);
-            }
-            eprintln!(
-                "STALE: {} table(s) have moved since the mirror",
-                report.drift.len()
-            );
-            for d in &report.drift {
-                let was = if d.mirrored < 0 {
-                    "absent".to_string()
-                } else {
-                    d.mirrored.to_string()
-                };
-                eprintln!(
-                    "  {:<20} mirrored {:>9}  source {:>9}",
-                    d.table, was, d.source
-                );
-            }
-            eprintln!("\nRe-run `mirror` before trusting a cross-backend comparison.");
-            return Ok(4);
-        }
-        let reports = templedb_db::mirror(&src, to, *create_schema)?;
-        let total: u64 = reports.iter().map(|r| r.rows).sum();
-        for r in &reports {
-            println!("{:<20} {:>9}", r.table, r.rows);
-        }
-        println!("{:<20} {:>9}", "TOTAL", total);
-        return Ok(0);
+        return schema_cmd::run(command_path);
     }
 
-    // `commit` is handled here for `mirror`'s reason and one more of
-    // its own. It never reads the backend the environment selects: its
+    // `commit` is handled here because it never reads the backend the environment selects: its
     // scan, its mojibake baselines and its conflict detector all have
     // to address the database the commit will be *written* to, which is
     // `TEMPLEDB_WRITE_URL`. Letting `open_ro` run first would make the
@@ -2122,8 +2043,8 @@ fn run(cli: Cli) -> Result<i32> {
                 // **The exact slug, where the dry form two arms up is
                 // fuzzy.** Not a tightening on principle: the proposal
                 // below is read from the write target, and resolving a
-                // pattern against `store` — which is the parity mirror
-                // or the live SQLite file — would score a name against
+                // pattern against `store` — which is the live
+                // SQLite file — would score a name against
                 // one database and update rows in another. The same
                 // forcing `intent create` recorded, and the first
                 // command here where both resolutions are visible side
@@ -2538,6 +2459,9 @@ fn run(cli: Cli) -> Result<i32> {
                 }
             }
         },
+        Command::Graph {
+            command: GraphCmd::WhoUses { name, json },
+        } => graph_cmd::who_uses(store.as_ref(), name.as_deref(), json)?,
         Command::Search { command } => match command {
             SearchCmd::Content {
                 pattern,
@@ -3455,15 +3379,6 @@ fn run(cli: Cli) -> Result<i32> {
                 }
             }
         },
-        Command::State => {
-            let state = templedb_db::capture(store.as_ref())?;
-            // Fixed-width columns and a zero-padded hex digest, so the
-            // output diffs line-for-line and a changed table is one
-            // changed line rather than a reflowed block.
-            for t in &state.tables {
-                println!("{:<22} {:>9} {:032x}", t.table, t.rows, t.digest);
-            }
-        }
         Command::Drift { project, dir } => {
             // The project row, not just its id: the report names the
             // slug it resolved, because a fuzzy match that picked the
@@ -3870,8 +3785,10 @@ fn run(cli: Cli) -> Result<i32> {
             }
         }
         // Handled above, before the read store is opened.
-        Command::Mirror { .. } => unreachable!("handled before open_ro"),
         Command::Commit { .. } => unreachable!("handled before open_ro"),
+        Command::Admin {
+            cmd: AdminCmd::Schema { .. },
+        } => unreachable!("handled before open_ro"),
     }
     Ok(0)
 }

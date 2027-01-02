@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Diff every implemented command against the Python `templedb`, or across
-# the two backends, or against a previous build.
+# Diff every implemented command against the Python `templedb`, or against
+# a previous build.
 #
 # This exists because per-command harnesses do not catch drift. Each one
 # was written while its command was being ported and retired when the
@@ -21,7 +21,6 @@
 #
 # Usage:
 #   scripts/parity-sweep.sh python           # vs the Python templedb (default)
-#   scripts/parity-sweep.sh backends PGURL   # SQLite vs a mirrored Postgres
 #   scripts/parity-sweep.sh regress OLD_BIN  # vs a previous templedb-rs build
 #
 # Exit status is the number of unexpected differences, so this is usable
@@ -261,6 +260,12 @@ INVOCATIONS=(
     # one tree held six and the row failed. A row must not depend on a
     # window in the data; the divergence goes in EXPECTED.
     "admin checkout-gc --dry-run"
+    # A difference here is most often a command Python has gained or
+    # changed: `just commands-json`, then read what moved.
+    "admin schema"
+    "admin schema vcs"
+    "admin schema admin db status"
+    "admin schema no-such-command"
     # `doctor history`, all four of its shapes. The default limit
     # matters on its own: 30 rows cuts *inside* the tied second a full
     # `doctor entities` pass leaves behind (~44 rows share a
@@ -615,7 +620,7 @@ elif [[ $MODE == python ]]; then
     # EXPECTED rather than skipped: a row that silently stops being
     # checked reads as a row that passed.
     #
-    # Only in `python` mode. The other two compare this port against
+    # Only in `python` mode. The other compares this port against
     # itself, so an unpinned run has both sides declining to resolve and
     # the rows agree — there is nothing a missing pin can hide there.
     echo "no live VCS session to pin; the session-scoped rows cannot be diffed" >&2
@@ -709,6 +714,7 @@ FLAG_COMMANDS=(
     # the dry-run form is a read, so unlike the other writes this
     # command needs no allow-list entry at all.
     "admin checkout-gc"
+    "admin schema"
     # `file rm`, 2026-11-18, and the fourth write this stage can see.
     # Neither side has a flag beyond `-h`/`--help`, which is the claim
     # worth pinning rather than a triviality: the obvious thing to give
@@ -753,6 +759,7 @@ FLAG_COMMANDS=(
     "vcs show p c"
     "vcs branch p"
     "vcs status p"
+    "graph who-uses q"
     "vcs diff p f"
     "summary"
     "doctor history"
@@ -850,8 +857,8 @@ FLAG_COMMANDS=(
 #      entities` used to be named as *the* example of this blind spot,
 #      which understated it by about 270. The blind spot is most of the
 #      surface, not one command.
-#   2. Commands only THIS PORT has: `vcs commit-staged`, `mirror`,
-#      `state`, `materialize`, `drift`. `templedb <name> --help` fails
+#   2. Commands only THIS PORT has: `vcs commit-staged`,
+#      `materialize`, `drift`. `templedb <name> --help` fails
 #      on the other side, so there is nothing to compare. For
 #      commit-staged that is the intended consequence of not calling it
 #      `vcs commit`. The authoritative copy of this list is
@@ -1398,40 +1405,6 @@ python)
     label="python"
     run_b() { templedb "$@"; }
     ;;
-backends)
-    [[ -n $ARG ]] || { echo "backends mode needs a Postgres URL" >&2; exit 2; }
-    # Refuse to compare against a stale mirror.
-    #
-    # This mode diffs SQLite against Postgres, so it is only a test of
-    # *this port* while both hold the same data. The moment the live
-    # SQLite moves, it silently becomes a test of replication lag. On
-    # 2026-10-16 a `publish` added rows and this went from 40 of 40
-    # identical to six differences -- project list, entity stats,
-    # entity explore, entity trace and two entity search rows -- none of
-    # which was a bug. Six convincing parity failures is a worse outcome
-    # than a refusal, because somebody will spend an afternoon on them.
-    if ! "$RS" mirror --check --to "$ARG" >/dev/null 2>&1; then
-        echo "refusing to sweep: the mirror is stale or cannot vouch for itself" >&2
-        "$RS" mirror --check --to "$ARG" 2>&1 >/dev/null | sed 's/^/  /' >&2
-        echo "  run \`just mirror-refresh\` first" >&2
-        exit 2
-    fi
-    label="postgres"
-    run_b() { TEMPLEDB_URL="$ARG" "$RS" "$@"; }
-    # The mirror is as current as the last `mirror` run and the live
-    # SQLite file is written by the Python implementation while this
-    # runs, so a stale mirror shows up here as a row-count difference
-    # that looks exactly like a translation bug. Re-mirror before
-    # believing a failure.
-    EXPECTED=()
-    # Both sides are this port, so every pane must agree — the
-    # reconciliation tie-break is in the SQL for both dialects.
-    SUMMARY_EXPECTED=()
-    # Likewise the flag surface: it is the same binary twice, so this
-    # stage can only ever report agreement here. Kept rather than
-    # skipped so the three modes produce the same shape of report.
-    FLAGS_EXPECTED=()
-    ;;
 regress)
     [[ -x $ARG ]] || { echo "regress mode needs an executable old binary" >&2; exit 2; }
     label="old build"
@@ -1445,7 +1418,7 @@ regress)
     FLAGS_EXPECTED=()
     ;;
 *)
-    echo "unknown mode: $MODE (python | backends | regress)" >&2
+    echo "unknown mode: $MODE (python | regress)" >&2
     exit 2
     ;;
 esac

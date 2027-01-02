@@ -53,8 +53,8 @@ at once. Nothing is installed command by command before that. Two things follow:
 
 ## Next
 
-- [ ] **1.5, `graph who-uses`,** then `admin schema`, then onward in order. 1.1 to 1.4, `vcs status`
-      and 2.4 are done.
+- [ ] **2.1,** taking with each write its tests, which is what is left of 2.0. Then onward in order.
+      Stage 1, 2.4 and the reads of 2.0 are done.
 - [ ] For a person: agree or change the *Proposal* column of [COMMANDS.md](COMMANDS.md). 2.5 waits
       for it, stage 1 does not.
 
@@ -104,17 +104,36 @@ at once. Nothing is installed command by command before that. Two things follow:
       Done 2026-12-31, README step 102. Not covered: `file cat` refuses content kept outside the
       database (no file has any today), and with `SUDO_USER` set the port still opens the
       caller's own database where Python opens that user's. Settle the second before the cutover.
-- [ ] 1.5 `vcs status`, then `graph who-uses`, then `admin schema`.
+- [x] 1.5 `vcs status`, then `graph who-uses`, then `admin schema`.
       - `vcs status`: done 2026-12-31, README step 103, `--json` included. It answers as if the
         scan had been stored and stores nothing: see 2.2. It refuses a tree that holds a file over
         10 MB, which Python keeps outside the database.
-      - `graph who-uses` and `admin schema`: not started.
+      - `graph who-uses`: done 2027-01-01, README step 104, `--json` included. It does not store the
+        question: see 2.5. Its rows come in the order SQLite's plan gives them, as in Python, so
+        compare it again whenever either side's SQLite changes version.
+      - `admin schema`: done 2027-01-01, README step 105. It answers from a description of Python's
+        commands kept in the repository. When Python's commands change the gate fails until
+        `just commands-json` is run.
 
 ## Stage 2: replace Python
 
 - [ ] 2.0 Take the commands' Postgres half out of the gate: the mirrored sweep, the write tests on Postgres and
       the generated Postgres schema. First list what SQLite does not test without them, and move those
       tests. Then remove the code only they used. Keep `pg-up` and the driver: the hub needs them.
+      **The reads: done 2027-01-01,** README step 106. What SQLite did not test without Postgres:
+      - Seven reads over rows the live database does not hold, 46 cases. They run on SQLite in
+        `tests/generated_reads.rs` now, in the plain `cargo test`.
+      - The eight entries and one pane the sweep tolerates against Python (`EXPECTED` and `SUMMARY_EXPECTED` in
+        `scripts/parity-sweep.sh`) were also compared between the engines. Nothing replaces that. It showed
+        that two engines agreed, not that the answer was right.
+      - Every write: 146 tests in `write_parity.rs`, 2 in `gate_parity.rs`, 1 in `set_parity.rs`.
+
+      **Left: the writes.** They exist for Postgres only, as functions that take a `postgres::Transaction`,
+      so their tests cannot move before they do. Each moves with its command: `file set`, `commit` and
+      `file rm` in 2.1, `vcs commit-staged` in 2.2, `intent create`, `apply` and `cancel`, `file mark` and
+      `file retype --apply` in 2.5. When the last has moved, take out `check-all`, `write-test`,
+      `gate-oracle`, `set-oracle`, `pg-scratch-schema`, `pg-reschema`, `schema/postgres`, `PgWriter`,
+      `PgStore`, `Dialect` and `pgtext.rs`.
 - [ ] 2.1 SQLite writes for what already writes to Postgres: `file set`, `commit`, `file rm`.
       `file set --if-match` first has three inputs to bring into line with Python: README, *Known gaps*.
 - [ ] 2.2 `vcs session`, `edit`, `vcs add`, `vcs commit`.
@@ -137,6 +156,10 @@ at once. Nothing is installed command by command before that. Two things follow:
       Done 2026-12-30, README step 100. `scripts/command-list.py` refreshes its counts, and with
       `--check` says which commands Python has gained since. Run that before the cutover.
 - [ ] 2.5 The rest of the table above, then what 2.4 keeps.
+      With the first of them, store what `graph who-uses` was asked in `graph_query_log`, as Python does.
+      It ranks the names suggested when none is given, and `graph search` and others store theirs too.
+      When this is finished, `admin schema` has to describe the port's commands and not Python's: no
+      dropped command in it, and a test that each flag in it is one the port takes.
 - [ ] 2.6 A design for the GUI, the MCP server, the agent runner and the timers. They are Python,
       no count above includes them, and they are probably the largest part.
       The command log, counted for 2.4, does include some: the hook run before every agent tool

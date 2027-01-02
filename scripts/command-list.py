@@ -3,6 +3,7 @@
 
     python3 scripts/command-list.py            rewrite the counts, add new commands
     python3 scripts/command-list.py --check    only compare the set of commands
+    python3 scripts/command-list.py --json     rewrite what `admin schema` answers from
 
 The command column and the two counts are measured here. "Called by", "Port",
 "Proposal" and "Note" are written by hand and are kept as they are. A command
@@ -28,6 +29,7 @@ from pathlib import Path
 
 DOC = Path(__file__).resolve().parent.parent / "docs" / "COMMANDS.md"
 DB = Path.home() / ".local/share/templedb/templedb.sqlite"
+COMMANDS_JSON = DOC.parent.parent / "crates/templedb-cli/src/commands.json"
 BEGIN, END = "<!-- table: begin -->", "<!-- table: end -->"
 DAYS = 30
 
@@ -50,6 +52,17 @@ walk(c.parser, [])
 print(json.dumps(sorted(out)))
 """
 
+# No indentation: `schema_cmd.rs` adds what the place in the output asks for.
+DESCRIBE = r"""
+import json, sys
+sys.argv = ['templedb']
+import cli
+from cli.core import cli as c
+from cli.commands.schema import _parser_to_schema
+cli.register_all()
+print(json.dumps(_parser_to_schema(c.parser, 'templedb'), indent=0))
+"""
+
 # The port's own sweep runs these against Python by the hundred. A minute that
 # holds three of MARKERS is taken to be a sweep, and SWEPT is not counted in it.
 MARKERS = {
@@ -65,7 +78,7 @@ SWEPT = MARKERS | {
 }
 
 
-def python_commands():
+def in_python(code):
     launcher = shutil.which("templedb") or sys.exit("no templedb on PATH")
     text = Path(launcher).resolve().read_text()
     path = re.search(r"PYTHONPATH='([^']+)'", text)
@@ -74,11 +87,11 @@ def python_commands():
         sys.exit(f"{launcher} is not the launcher this script knows how to read")
     env = dict(os.environ, PYTHONPATH=path[1], PYTHONDONTWRITEBYTECODE="1")
     run = subprocess.run(
-        [interpreter[1], "-c", WALK], env=env, capture_output=True, text=True
+        [interpreter[1], "-c", code], env=env, capture_output=True, text=True
     )
     if run.returncode:
         sys.exit(run.stderr)
-    return json.loads(run.stdout.splitlines()[-1])
+    return run.stdout
 
 
 def named(line, commands):
@@ -146,6 +159,9 @@ def in_log():
 
 
 def main():
+    if "--json" in sys.argv:
+        COMMANDS_JSON.write_text(in_python(DESCRIBE))
+        return
     text = DOC.read_text()
     head, rest = text.split(BEGIN)
     table, tail = rest.split(END)
@@ -154,7 +170,7 @@ def main():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if line.startswith("| `"):
             kept[cells[0].strip("`")] = cells[3:]
-    commands = python_commands()
+    commands = json.loads(in_python(WALK).splitlines()[-1])
     new = [c for c in commands if c not in kept]
     gone = [c for c in kept if c not in commands]
     for c in new:

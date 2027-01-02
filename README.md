@@ -37,6 +37,8 @@ Rust at all, zero commits, and a single `src/main.py` holding
 | `templedb-rs vcs log <proj> [-n] [--branch] [--session] [--all-sessions] [--published]` | byte-identical, **all three views**, with the session-scoped default closed 2026-10-23 — see *Sessions* |
 | `templedb-rs vcs show <proj> <commit> [--no-diff] [--no-color]` | byte-identical across 39 commits in 6 projects, per-file diffs included |
 | `templedb-rs [--json] vcs status <proj> [--refresh] [--all] [--session]` | same answer as Python, which stores the scan it makes; this stores nothing. The first command here with `--json` — see step 103 |
+| `templedb-rs graph who-uses [name] [--json]` | same answer as Python, which stores the question; this stores nothing — see step 104 |
+| `templedb-rs admin schema [COMMAND...]` | byte-identical; describes Python's commands, from a file taken over by `just commands-json` — see step 105 |
 | `templedb-rs vcs branch <proj>` | byte-identical across 7 projects |
 | `templedb-rs vcs diff <proj> [file] [c1] [c2] [--staged] [--session] [-s] [--no-color]` | byte-identical across 300 runs, and **`--staged` plus the working-set form landed 2026-10-31** — all five forms now, at no schema cost. See *The two forms that were never blocked*. **`--session`, the `Staged by:` line and the staged-content fix followed upstream commit `C5810C28B8903AC4` on 2026-12-04**, one day after the sweep reported it, which makes this the only command here that has ever been *behind* Python and caught up. The fix is checked on generated databases rather than on live rows, because the live rows that could see it were committed and are gone — see *Following upstream's staged-content fix*. **One deliberate divergence:** `--session ٧` is a name here and an id upstream; `--session ²` crashes upstream and is refused here. Both in *Known gaps* |
 | `templedb-rs summary [--no-color]` | **seven of Python's nine panes**; six of the seven byte-identical on live data, the seventh a deliberate tie-break — see below |
@@ -119,9 +121,9 @@ itself is reproduced
 value-for-value from `fuzzy_matcher.py`; the two bugs wrapped around it
 are not — see below.
 
-864 tests run by `cargo test`, and since 2026-11-17 every number in
+840 tests run by `cargo test`, and since 2026-11-17 every number in
 this paragraph is **checked by the gate** rather than recounted by
-hand: 738 in `templedb-db`'s library, 71 in `templedb-cli`'s, for the
+hand: 708 in `templedb-db`'s library, 74 in `templedb-cli`'s, for the
 formatting the SQL layer cannot see, 14 in `tests/front_door.rs`,
 which put a script where Python goes and check what the front door
 hands it, 6 in `tests/sweep_coverage.rs`,
@@ -152,75 +154,9 @@ generated-database cases and whether the five names those cases call
 second kind again: a ghost name that crept into the roster would land
 in `checks` on both sides and make the partition half of that oracle
 agree about a pane with nothing in it — and
-6 in `tests/backend_parity.rs`, which ask whether that target's six
-`membership` cases still reach the five distinct padding buckets their
-table claims, because padding is a semantic no-op and **no comparison
-in that file could notice if they stopped** — and whether the
-escaping cases with two expected hits still give them equal **byte**
-lengths. That second guard is the one whose stated reason expired: until
-step 79 equal lengths were what made its ranked order independent of a
-`corpus_stats` divergence the two arms had, and step 79 closed the
-divergence, so the guard is now a second line of defence rather than the
-premise it was. Kept, and its doc comment says which of the two it is.
-The third is step 80's and guards a fixture that is an experiment: the
-one case there whose two arms are handed candidate sets that differ
-works only while `ghost.rs` holds a NUL and no literal `'0'`, so the
-guard asks `pgtext::escape` — the function `mirror` calls — whether the
-stored form still holds a term the file does not, and whether exactly
-one document in that corpus does. Give `ghost.rs` a digit and the case
-goes on passing while asking nothing.
-The fourth is step 81's and is the first of two that hold a
-*comparison's* premise rather than a fixture's: `hygiene`'s two arms are
-expected to disagree on two of seven cases, so that half asserts the
-**set** of differing case names, and this guard recomputes that set from
-the two rules in Rust and requires it to be the same set — without it
-the constant would be a hand-kept list, which is exactly the shape both
-engines could then be measured wrong against. It also pins both rules on
-eight refs, and asserts that `pgtext::escape` does not reorder the two
-slugs the `ORDER BY` case is about, which is where that claim actually
-lives: deleting the `ORDER BY`'s `slug` key leaves every case in the
-half green, 3 runs of 3.
-The fifth is step 82's and is the second comparison-premise guard, with
-one thing none of the four above it has: it holds a premise that
-**cannot hold for every row of its own table**, and says which row. Its
-`Label` cases attribute a match to the `label` column by giving the
-other searched column a filler that matches nothing, and the guard
-checks that filler against every term in the table under both rules
-rather than against the one case it was written beside. For a term whose
-first character is a U+0000 no filler can be inert — upstream's pattern
-truncates to `%`, which selects every row by every column — so the guard
-asserts the **set** of such terms is exactly the one case that claims to
-be degenerate, and skips those and only those. A second one appearing is
-then a failure rather than a discovery. It also recomputes the
-four declared divergences from the two rules, pins both rules on
-fifteen `(value, term)` pairs — **five** of which the two rules answer
-differently, which is a count of pairs and not the four diverging
-*cases*, since a case diverges only when one of its own fixture's rows
-does — and asserts off `pgtext::escape` that
-the two conjuring cases still work — that the ASCII term is absent from
-the value and present in its stored form — which is step 80's
-`ghost.rs` guard applied to a second column. Both of those numerals are
-anchored in the guard beside the prose that states them, which is *An
-anchor with no claim* applied the right way round for once: the
-sentence above said "fourteen" when the table held fifteen, and nothing
-in the tree could tell.
-The sixth is step 87's and is the **third** comparison-premise guard,
-holding the one claim that half's own comparison cannot: after
-`NULLS LAST` all six of its cases agree on both engines, so nothing in
-the comparison can say whether a case still *distinguishes* the two NULL
-placements. It recomputes two sets by running `resolve` over both
-orders — the cases whose row **order** the placement moves and the
-cases whose resolved **directory** it moves — requires the second to be
-a strict subset of the first, and requires the subset to be strict, so
-that at least one case separates "a listing came back reversed" from "a
-command read another tree". It also pins what the fixture has to be for
-any of that to mean something: every `kind` the column can hold is
-reached, a retired row is the newest of its case so the `is_active`
-filter is load-bearing, and a case naming an absent directory keeps two
-extant rows so `extant` filtering the head off still leaves the order a
-choice to make. That last one is not decoration — the first draft of
-that case had two rows, the two placements resolved the same tree
-either way, and this guard is what said so.
+9 in `tests/generated_reads.rs`, step 106's, which check seven reads over
+rows the live database does not hold: ties, NULLs, control characters and
+wide walks.
 And 2 in `tests/checkout_parity.rs`, step 88's, which are the first
 pair here written *for* the rule the breakdown list in `gate_counts.rs`
 has been stating for six steps rather than reconciled with it
@@ -247,9 +183,8 @@ and stats them, so that a leaf the table declares absent is absent in
 the filesystem and not merely in the declaration; without it three
 cases would quietly stop testing their subject while every comparison
 went on agreeing.
-Those seventeen — the hermetic tests in the seven targets just listed — are
-in the default run and the forty-two beside them in those same files are
-not, which is
+The hermetic tests in the targets just listed are in the default run and
+the others in those same files are not, which is
 deliberate: a case table whose rows have started colliding, or a guard
 that has stopped reaching one of its two callers, should fail in the
 gate that needs nothing, not only in the one that needs `templedb` on
@@ -313,7 +248,7 @@ is the check the *Known gaps* entry on generated schemas asked for.
 It found three dead columns in two of those schemas the day it
 landed, and `just schema-check` is what runs it — see *The schemas
 nothing was checking*.
-14 more are `#[ignore]`d because they need the installed `templedb`
+16 more are `#[ignore]`d because they need the installed `templedb`
 **binary** rather than its library, which is a reason no other
 `#[ignore]` here has. One is step 101's `vcs log`, by every way of
 naming a session. Two are step 60's `vcs diff --staged` oracle,
@@ -340,9 +275,10 @@ or a retry. `just doctor-oracle` runs it; see step 74, and in
 particular the two of step 73's seven sabotages that the sweep reported
 as identical. One is step 94's, which compares what `search -p`
 selects; `just search-oracle` runs it. One is step 102's, over the
-simple reads, and one step 103's, over `vcs status`; `just
-reads-oracle` runs both. The last is step 98's, which
-asks each command on the front door's list of both programs; `just
+simple reads, one step 103's, over `vcs status`, and one step 104's,
+over `graph who-uses`, and one step 105's, over `admin schema`; `just
+reads-oracle` runs all four. The last is
+step 98's, which asks each command on the front door's list of both programs; `just
 door-oracle` runs it.
 71 more are `#[ignore]`d because they need
 `python3`: 3 drive CPython's `difflib` as a reference oracle for *both*
@@ -587,65 +523,9 @@ live trees with no reference implementation at all. Both are
 `#[ignore]`d with the rest because they need something the build
 sandbox does not have, which is the property the attribute actually
 marks, and the gate counts them by target rather than by reason.
-162 more are `#[ignore]`d because
-they need a Postgres scratch database. 146 of them are the write path's
-only verification, run by `just write-test`; **the other 16 are not
-about writing at all** and are counted here because the reason the
-attribute marks is the same one — a server, with no interpreter and no
-installed binary. They are the cross-backend comparisons, which
-generate the inputs `sweep-pg` cannot find on the live database and ask
-whether the two dialect arms of a **read** agree on them: two for
-`invariant_results` since step 75, two for `fleet_reconciles` since
-step 76, two for `entities.rs`'s `membership` since step 77, three
-for `search.rs`'s term escaping since step 78, two for
-`summary.rs`'s `hygiene` since step 81, which completed the set of
-*dialect splits* — and two for `entity search`'s
-`LOWER(label)`/`LOWER(external_ref)` LIKE since step 82, which is **not**
-a dialect split and is the point: the two arms run the same SQL text
-over columns `mirror` does not store identically, so the thing compared
-is the escape and not a `match store.dialect()` — and three for
-`checkouts::active`'s `ORDER BY` on a nullable column since step 87,
-which is not a dialect split either and not about bytes: the two arms
-run the same SQL text over the same rows, and what differs is the
-engines' own placement of a NULL in a `DESC` sort. That one is also the
-only entry here whose subject is **which directory a command reads**
-rather than what one prints. `just backend-test`
-runs all sixteen; see *The tie the live table has never held*, *The
-sibling split, and the substitution that is not one*, *The arithmetic no
-whole-table read can reach*, *The escape that is load-bearing for
-one character*, *The 0 both functions agree about*, *The ghost an
-ASCII term conjures* and *The clause that decides which directory a
-command reads*.
-
-The ninth is not a comparison, which is why that count is three and not
-two. **It pins a divergence rather than an agreement**: the two arms
-disagree about the length of the same corpus, and since the score it
-feeds is never printed, no comparison of answers in this tree — the
-cross-backend sweep included — can see it. See step 78.
-
-The eleventh is not a comparison either, and for a sharper version of
-the same reason. Step 81's half is the one place here where the two arms
-are **expected to disagree** — SQLite truncates a `text` value at an
-embedded NUL in `substr` and does not in `instr`, so upstream's own
-query returns a shorter slug than Postgres can be made to without
-parsing the escape in SQL. So one of its two tests asserts the set of
-diverging cases and the other checks each arm against a separately
-written rule, because an agreement check alone cannot tell a correct
-divergence from two wrong answers. Measured: the sabotage that swaps the
-outer `SELECT`'s two expressions moves both arms together and only the
-second test catches it, 3 runs of 3. See step 81.
-
-The thirteenth is the third such, and the first whose declared
-divergences point in **two directions at once**. Step 82's half has four
-of them in two kinds: on two cases SQLite truncates its own `LIKE`
-pattern at a U+0000 and upstream therefore answers `%` — every row —
-where the Postgres arm answers the question that was asked, and on two
-more the stored escape puts a plain ASCII substring into a column that
-holds none, so the Postgres arm returns a row upstream correctly omits.
-So the declared set is reported as the two sets rather than as the
-number four, and the same two-test arrangement is load-bearing for the
-same reason: deleting `escape_like` moves both arms together and only
-the own-rule test catches it, 3 runs of 3. See step 82.
+146 more are `#[ignore]`d because
+they need a Postgres scratch database. They are the write path's only
+verification, run by `just write-test`.
 3 more are `#[ignore]`d because they need both at once, which is a
 fifth distinct reason rather than a third target under either of the
 two above: they are step 66's conflict-gate oracle and step 96's `file
@@ -869,20 +749,10 @@ search correctly is still 54× faster than doing part of it.
 
 ## Two backends
 
-`templedb-db` reads through one `Store` trait with two
-implementations. Set `TEMPLEDB_URL` to a Postgres connection string to
-use Postgres; leave it unset and the SQLite path is unchanged. A
-`TEMPLEDB_URL` that is set but is not a Postgres connection string is an
-error rather than a fall-through — silently reading a different database
-than the caller asked for is the worst available outcome, and it is the
-same reasoning that makes an empty `TEMPLEDB_PATH` fall back to the
-default instead of opening SQLite's anonymous temporary database.
-
-```bash
-psql -d templedb_mirror -f schema/postgres/001_read_subset.sql
-templedb-rs mirror --to 'postgres:///templedb_mirror'
-TEMPLEDB_URL='postgres:///templedb_mirror' templedb-rs project list
-```
+**No command reads Postgres since step 106**, and a `TEMPLEDB_URL` that is
+set is refused. `mirror`, `state` and the sweep between the two engines are
+gone. The rest of this section is history. The write commands still write a
+scratch Postgres, until PLAN 2.1 and 2.2 move them to SQLite.
 
 ### Verified both ways
 
@@ -3893,7 +3763,7 @@ Differences that are not deliberate and are not yet closed.
   representable on Postgres and the divergence reachable there and
   nowhere else. No amount of diffing against real data finds this; step
   44's generated corpus inserts the row the live database cannot hold,
-  and step 87's seventh case table in `backend_parity.rs` is the
+  and step 87's case table, now in `generated_reads.rs`, is the
   standing one.
 
   **Step 88 added the second standing check**, which is the half step 87
@@ -4550,51 +4420,15 @@ No Postgres server is needed to build or to run `cargo test`.
 ### The project's own Postgres
 
 ```bash
-just pg-up          # initdb if absent, start, create both databases + the ro role
-just mirror         # copy the read subset from live SQLite into templedb_parity
-just sweep-pg       # the 92 invocations, SQLite vs Postgres
-just pg-verify-ro   # prove the read-only role is enforced, not assumed
-just pg-down        # stop; pg-nuke throws the cluster away
+just pg-up              # initdb if absent, start, create the database
+just pg-scratch-schema  # the tables the write tests need, once
+just write-test         # the write tests
+just pg-down            # stop; pg-nuke throws the cluster away
 ```
 
 The server comes from this flake, not from the host and not from the
-`system_config` project. The port is a separate project that owns its
-database: the version is pinned the way the toolchain is, the scratch
-database is *meant* to be disposable rather than a persistent service,
-and changing a test database should not require `nixos system-switch`.
-
-**Two databases, because `mirror` opens with `TRUNCATE`.**
-
-| | written by | the port's access |
-|---|---|---|
-| `templedb_parity` | `mirror` only | **read-only role** (`templedb_ro`) |
-| `templedb_scratch` | the port | read-write, disposable |
-
-Sharing one database would make a sweep run after a write test report
-the port's own writes as parity failures, and the next re-mirror would
-silently destroy whatever the write tests built — each looking like a
-bug somewhere else. The read-only role is the part that makes the split
-a guarantee rather than a convention, and it is what replaces
-`SQLITE_OPEN_READ_ONLY` when the file handle goes away: the server
-refuses the write instead of the caller remembering a flag.
-`just pg-verify-ro` asserts both halves, because a role that is only
-believed to be read-only is worth nothing.
-
-**The connection strings are not in this repository.** They are
-project-scoped TempleDB variables on `templedb-rust`:
-
-```
-$ templedb var list templedb-rust
-  TEMPLEDB_URL        …dbname=templedb_parity    (read, as templedb_ro)
-  TEMPLEDB_WRITE_URL  …dbname=templedb_scratch   (write scratch)
-```
-
-`conn.rs` already reads `TEMPLEDB_URL` from the environment and falls
-back to SQLite when it is unset, so a project variable feeds the port
-with no code change at all — `templedb env direnv generate` exports them
-on entry to the directory. Keeping them there rather than in
-`flake.nix` means they are discoverable from the project they belong to
-and can differ per machine without editing tracked files.
+`system_config` project, so its version is pinned the way the toolchain is.
+It has one database, `templedb_scratch`, which is disposable.
 
 Measured 2026-10-17, with the mirror above: **49 of 49 invocations are
 stdout-identical between the SQLite and Postgres backends**, through the
@@ -4806,7 +4640,7 @@ materialise could write over a running server's state.
 ### Checks
 
 ```bash
-just check-all         # the whole gate, Postgres included. Point CI here.
+just check-all         # the same and the write tests, which need a Postgres
 just check             # the SQLite+Python half: tests, oracles, parity sweep
 just check-hermetic    # the hermetic half only: nix flake check on a copy
 ```
@@ -4817,11 +4651,10 @@ because `just check` was being read as the whole gate and never was.
 `cargo clippy --all-targets -D warnings`, `cargo test --workspace`,
 `just schema-check`, the binary-and-interpreter oracles, and
 `scripts/parity-sweep.sh python`, with `just check-hermetic` after the
-unit tests since step 92 — and it skips the cross-backend
-sweep, the gate oracle and the write tests, which are the *only*
-verification the write path has. `check-all` adds those three, and
-`backend-test` beside them, cheapest-first so a failure arrives early.
-It needs a running cluster (`just pg-up`).
+unit tests since step 92 — and it skips the
+write tests and the two oracles of the write commands, which are the *only*
+verification the write path has. `check-all` adds those three, and needs a
+running cluster (`just pg-up`).
 
 **The fifth of those six said "the four CPython oracles (`difflib`, the
 clock, the path classifier and the tree scanner)" until 2026-12-16.**
@@ -4831,12 +4664,7 @@ shipping binary rather than an interpreter, so the parenthesis was
 naming a subset and calling it the set. Replaced with the category
 rather than recounted, which is the one correction available here that
 cannot decay again — the enumeration lives in the justfile, where `just
---list` prints it. The sentence also said `check` skips "the mirror
-freshness check", which `check-all` does not add either: the justfile
-keeps `pg-check` out of it on purpose, because `sweep-pg-fresh`
-re-mirrors first and `sweep-pg` refuses a stale copy, so the staleness
-question is answered by the step that can fix it. See step 75 for why
-`backend-test` is named beside the three rather than making them four.
+--list` prints it.
 
 **This said "five things" and "the three CPython oracles" until
 2026-11-27**, and both are corrected here rather than quietly edited.
@@ -4951,8 +4779,7 @@ Every target holding such tests is reached:
 four by `oracle` — `difflib_parity`, `clock_parity`, `classify_parity`
 and `tree_parity` — and one each by `schema-check`, `roster-oracle`,
 `message-oracle`, `search-oracle`, `reads-oracle`, `door-oracle`, `staged-oracle`, `doctor-oracle`,
-`checkout-oracle`, `status-oracle`, `gate-oracle`, `set-oracle`, `write-test` and
-`backend-test`. **This said "Six
+`checkout-oracle`, `status-oracle`, `gate-oracle`, `set-oracle` and `write-test`. **This said "Six
 targets … four by `oracle`, one by `write-test`, one by
 `schema-check`" until 2026-12-16**, which was right when step 51 wrote
 it and went stale once per target added — seven times, silently, because
@@ -5008,17 +4835,8 @@ Postgres server and `check` is meant to run anywhere the build does.
 It *is* part of `just check-all`, which is the recipe to reach for when
 touching the write path — and the reason that recipe exists.
 
-`just pg-reschema` is the one to remember when a write path lands,
-because the subset DDL is not static — it has grown a column or an
-identity with every writer so far. `mirror --create-schema` is
-CREATE-only and cannot apply a change to a database that already has
-the tables, and the symptom is remote from the cause: `mirror` fails
-inside a binary `COPY` with a column-count mismatch. The recipe drops
-and re-applies both schemas from the file and restores the
-`templedb_ro` grants that `DROP SCHEMA` takes with it; follow it with
-`just mirror-refresh`. Destructive and deliberately not a dependency of
-anything — parity is a copy and scratch is disposable, so nothing is
-lost, but refilling parity is a 242,470-row recopy.
+`just pg-reschema` applies `schema/postgres/001_read_subset.sql` again after
+it has changed. Destructive; the database is scratch.
 
 Each of the three stages has been sabotage-tested — a deliberate
 regression introduced, then the stage confirmed to report it and the
@@ -5051,7 +4869,7 @@ what needs the live database:
 |---|---|---|
 | `cargo fmt --all --check` | yes | yes |
 | `cargo clippy --all-targets -D warnings` | **no** | yes |
-| unit tests (864), the three self-checks included | yes | yes |
+| unit tests (840), the three self-checks included | yes | yes |
 | hand-written schemas vs the live one, column by column | **no** | yes |
 | CPython oracles (difflib, clock, `datetime.strptime`) | yes | yes |
 | CPython oracles (importer.scanner, FileScanner, importer.content, cli.commands.commit, repositories.checkout_repository, services.system_service, importer.WorkingStateDetector, services.vcs_service, and the `commit` command whole) | **no** | yes |
@@ -5394,7 +5212,8 @@ crates/templedb-cli/   clap binary `templedb-rs`, formatting only
                        TempleDB roots it probes come from checkouts.rs
                        above, not from a path built here
 scripts/
-  command-list.py      refreshes the counts in docs/COMMANDS.md
+  command-list.py      refreshes the counts in docs/COMMANDS.md, and with
+                       `--json` what `admin schema` answers from
   parity-sweep.sh      every implemented invocation, against Python /
                        the other backend / a previous build — the count
                        moves with the data, because three rows are found
@@ -25810,6 +25629,52 @@ step's blocked-reason outliving the blockage — four times now. So:
     directory order. Python opens a session when it finds none and prints
     it. Its warnings about the choice of tree are not printed. A tree
     holding a file over 10 MB is refused.
+
+104. **Done, 2027-01-01** — **`graph who-uses`** (PLAN 1.5, second of three).
+
+    Python's queries, word for word, because the plan alone orders them
+    and a limit of 50 or 20 cuts them. `%` and `_` are wildcards, as there.
+
+    Measured: 654 runs in two samples, most of names agents asked for, on
+    a frozen copy of the live database and one with symbols and odd values
+    added: none differs. `just reads-oracle` holds 48 more. It takes 14 to
+    64 ms, Python 533 to 596 ms (3 names, 3 runs each, without Python's
+    first).
+
+    Differs: the question is not stored in `graph_query_log` (PLAN 2.5). A
+    name that starts with `-` and holds a space needs `--` before it.
+
+105. **Done, 2027-01-01** — **`admin schema`** (PLAN 1.5, last of three).
+
+    Python describes its own parser. This answers from
+    `crates/templedb-cli/src/commands.json`, which `just commands-json`
+    takes over from the installed Python. When Python's commands change,
+    `just reads-oracle` and the sweep fail until that is run.
+
+    Measured: 1,204 runs, over each of the 568 command paths and 34 odd
+    command lines, with a session named and not. None differs but for what
+    is below. `just reads-oracle` holds 60 runs. It takes 3 to 4 ms, Python
+    1.02 to 1.04 s (2 command lines, 4 runs each).
+
+    Differs: it describes Python's commands, not the port's (PLAN 2.5). An
+    argument that is not UTF-8, or that starts with `-` and holds a space,
+    is refused with status 2, not 1.
+
+106. **Done, 2027-01-01** — **the reads leave Postgres** (PLAN 2.0, first part).
+
+    No command reads Postgres. `TEMPLEDB_URL` is refused, naming the database
+    it would otherwise have read. Gone: `mirror`, `state`, the sweep between
+    the engines, the parity database, and the Postgres half of six queries.
+
+    What only the Postgres runs tested was seven reads over generated rows.
+    They are now `tests/generated_reads.rs`, 46 cases on SQLite in the default
+    `cargo test`, in 0.04 s and with no server.
+
+    Measured: 13 faults put into those queries, one at a time. The moved cases
+    catch all 13. The library's own tests catch 5. One needed a case added: a
+    term that is a NUL beside an ordinary one.
+
+    Left: the write tests, which move with the writes (PLAN 2.0).
 
 ### The verdict that had no caller
 

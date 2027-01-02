@@ -223,10 +223,10 @@ const EXEMPT: &[(&str, usize, &str)] = &[
     ),
     (
         "templedb-cli/tests/reads_parity.rs",
-        2,
-        "the simple reads' oracle, for `search_parity.rs`'s reason. Two \
+        4,
+        "the simple reads' oracle, for `search_parity.rs`'s reason. Four \
          tests with a root each, of different names. Under one there is a \
-         directory for each thread, under the other a database for each run",
+         directory for each thread, under the others a database for each run",
     ),
     (
         "templedb-cli/tests/front_door.rs",

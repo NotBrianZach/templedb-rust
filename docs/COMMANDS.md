@@ -10,9 +10,9 @@ marked *keep*. **Keep and drop are proposals. A person decides**, by editing the
 | All, counting each spelling | 495 |
 | Proposed to keep | 305, of which 15 are second spellings of another |
 | Proposed to drop | 190 |
-| Kept, and the port has all of it | 21 |
-| Kept, and the port has part of it, or writes to Postgres only | 15 |
-| Kept, and the port has nothing | 269 |
+| Kept, and the port has all of it | 22 |
+| Kept, and the port has part of it, or writes to Postgres only | 16 |
+| Kept, and the port has nothing | 267 |
 
 The port takes the global option `--json` for `vcs status` only, and `-C` for no command. A script outside
 templedb uses `--json vcs log`.
@@ -86,7 +86,7 @@ Counted 2026-12-30: 495 commands, 19 days of the command log, 30 days of transcr
 | `admin gitserver status` |  | 3 |  | no | keep |  |
 | `admin gitserver stop` |  |  |  | no | keep |  |
 | `admin lock-checkouts` | 7 | 30 |  | no | keep |  |
-| `admin schema` | 209 | 455 |  | no | keep |  |
+| `admin schema` | 209 | 455 |  | yes | keep | describes Python's commands until the cutover (PLAN 2.5) |
 | `admin stage-gc` |  | 3 |  | no | keep |  |
 | `admin status` | 1 | 1 |  | no | keep | same as `status` |
 | `admin which` | 1 | 5 |  | no | keep |  |
@@ -339,7 +339,7 @@ Counted 2026-12-30: 495 commands, 19 days of the command log, 30 days of transcr
 | `graph importers` |  |  | Emacs | no | drop | `who-uses` answers the same question (its Emacs button goes too) |
 | `graph overview` |  |  | Emacs | no | drop | `who-uses` answers the same question (its Emacs button goes too) |
 | `graph search` | 8 | 11 | Emacs | no | keep |  |
-| `graph who-uses` | 351 | 498 | Emacs | no | keep |  |
+| `graph who-uses` | 351 | 498 | Emacs | part | keep | does not store the question (PLAN 2.5) |
 | `gui` |  | 5 | service | no | keep | the web console; 2.6 |
 | `handoff ack` | 2 | 7 |  | no | keep |  |
 | `handoff list` | 17 | 29 |  | no | keep |  |

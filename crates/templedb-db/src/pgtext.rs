@@ -27,7 +27,7 @@
 //! - *Skip the row* and *move the text to `content_blob`* both make
 //!   `file cat` of that one file behave differently on the two
 //!   backends, and both change `content_blobs`'s cross-backend digest —
-//!   which is the thing `statediff` exists to compare and which the
+//!   which is the thing `statediff` compared (until step 106) and the
 //!   write path's verification is built on.
 //! - *Store `content_text` as `BYTEA`* is faithful but reaches every
 //!   text query: the `LIKE` prefilter, the `text_lower` generated

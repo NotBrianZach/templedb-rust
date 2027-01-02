@@ -1,17 +1,13 @@
-//! Which database to open, and which backend to open it with.
+//! Which database to open.
 
-use crate::backend::pg::PgStore;
 use crate::backend::sqlite::SqliteStore;
 use crate::store::Store;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-/// The connection URL for the Postgres backend.
-///
-/// A separate variable from `TEMPLEDB_PATH` rather than one variable
-/// holding either, because the two have different shapes and a single
-/// overloaded variable makes "which backend am I talking to" a question
-/// about string parsing. With two, the answer is which one is set.
+/// Once named a Postgres to read. No command runs on one (docs/PLAN.md,
+/// rule 2), so a value is refused. Ignoring it would answer from another
+/// database than the caller named.
 pub const URL_ENV: &str = "TEMPLEDB_URL";
 
 /// Resolve the SQLite database path exactly as the Python side does:
@@ -34,58 +30,15 @@ pub fn db_path() -> Result<PathBuf> {
         .join("templedb.sqlite"))
 }
 
-/// Which backend the environment selects, without connecting to it.
-///
-/// Split out from [`open_ro`] so the choice is testable without a
-/// database of either kind, and so an error names the misconfiguration
-/// rather than failing later as a connection error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
-    Sqlite(PathBuf),
-    Postgres(String),
-}
-
-/// Read the environment and decide what to open.
-///
-/// `TEMPLEDB_URL` wins when set, otherwise SQLite. A URL with an
-/// unrecognised scheme is an error rather than a fall-through: silently
-/// reading a different database than the caller asked for is the exact
-/// failure the empty-`TEMPLEDB_PATH` case below exists to prevent, and
-/// a typo in a scheme deserves the same treatment.
-pub fn target() -> Result<Target> {
-    if let Ok(url) = std::env::var(URL_ENV) {
-        // An exported-but-empty variable is a common shell accident and
-        // means "unset", the same way it does for `TEMPLEDB_PATH`.
-        if !url.is_empty() {
-            if url.starts_with("postgres://")
-                || url.starts_with("postgresql://")
-                // libpq keyword/value form, e.g. `host=/tmp dbname=x`.
-                || url.contains('=')
-            {
-                return Ok(Target::Postgres(url));
-            }
-            anyhow::bail!(
-                "{URL_ENV} is set but is not a Postgres connection string \
-                 (expected a `postgres://` URL or libpq `key=value` pairs); \
-                 unset it to use SQLite at {}",
-                db_path()?.display()
-            );
-        }
-    }
-    Ok(Target::Sqlite(db_path()?))
-}
-
-/// Open the database the environment selects, read-only.
-///
-/// Returns a trait object rather than a generic because the choice is
-/// made from the environment at startup: a type parameter would have to
-/// be resolved by the caller, which is the CLI, which would then need
-/// to duplicate every command body once per backend.
+/// Open the local database, read-only.
 pub fn open_ro() -> Result<Box<dyn Store>> {
-    match target()? {
-        Target::Sqlite(path) => Ok(Box::new(SqliteStore::open_ro(&path)?)),
-        Target::Postgres(url) => Ok(Box::new(PgStore::connect(&url)?)),
+    if std::env::var_os(URL_ENV).is_some_and(|v| !v.is_empty()) {
+        anyhow::bail!(
+            "{URL_ENV} is set, and commands do not run on Postgres; unset it to read {}",
+            db_path()?.display()
+        );
     }
+    Ok(Box::new(SqliteStore::open_ro(&db_path()?)?))
 }
 
 #[cfg(test)]
@@ -120,62 +73,23 @@ mod tests {
         });
     }
 
+    /// An exported but empty variable means unset.
     #[test]
-    fn no_url_selects_sqlite() {
+    fn a_url_is_refused_and_an_empty_one_is_not() {
         with_scratch_env(|| {
-            std::env::remove_var(URL_ENV);
-            std::env::set_var("TEMPLEDB_PATH", "/tmp/x.sqlite");
-            assert_eq!(
-                target().unwrap(),
-                Target::Sqlite(PathBuf::from("/tmp/x.sqlite"))
-            );
-        });
-    }
-
-    #[test]
-    fn a_postgres_url_selects_postgres() {
-        with_scratch_env(|| {
-            for url in [
-                "postgres://localhost/templedb",
-                "postgresql://localhost/templedb",
-                "host=/tmp dbname=templedb",
-            ] {
+            std::env::set_var("TEMPLEDB_PATH", "/nonexistent/x.sqlite");
+            for url in ["postgres://u:secret@localhost/x", "host=/tmp", "typo"] {
                 std::env::set_var(URL_ENV, url);
-                assert_eq!(
-                    target().unwrap(),
-                    Target::Postgres(url.to_string()),
-                    "{url}"
+                let err = open_ro().err().unwrap().to_string();
+                assert!(
+                    err.contains(URL_ENV) && err.contains("/nonexistent"),
+                    "{err}"
                 );
+                assert!(!err.contains("secret"), "{err}");
             }
-        });
-    }
-
-    /// The same reasoning as the empty-`TEMPLEDB_PATH` test: an
-    /// exported-but-empty variable means unset, not "open nothing".
-    #[test]
-    fn an_empty_url_falls_back_to_sqlite() {
-        with_scratch_env(|| {
             std::env::set_var(URL_ENV, "");
-            std::env::set_var("TEMPLEDB_PATH", "/tmp/x.sqlite");
-            assert_eq!(
-                target().unwrap(),
-                Target::Sqlite(PathBuf::from("/tmp/x.sqlite"))
-            );
-        });
-    }
-
-    /// A mistyped scheme must not quietly read the SQLite database. It
-    /// would answer every query successfully against the wrong data,
-    /// which is the worst available outcome.
-    #[test]
-    fn an_unrecognised_url_is_an_error_not_a_fallback() {
-        with_scratch_env(|| {
-            std::env::set_var(URL_ENV, "postgress://localhost/templedb");
-            std::env::set_var("TEMPLEDB_PATH", "/tmp/x.sqlite");
-            let err = target().unwrap_err().to_string();
-            assert!(err.contains("not a Postgres connection string"), "{err}");
-            // And it says what to do about it.
-            assert!(err.contains("/tmp/x.sqlite"), "{err}");
+            let err = format!("{:#}", open_ro().err().unwrap());
+            assert!(!err.contains(URL_ENV), "{err}");
         });
     }
 

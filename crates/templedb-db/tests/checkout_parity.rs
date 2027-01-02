@@ -12,9 +12,9 @@
 //! > directories on disk — a target rather than a case table, and a
 //! > second item.
 //!
-//! This is that target. `backend_parity.rs`'s seventh half compares two
-//! *engines* over the port's own rule; it computes the expected order in
-//! Rust from the fixture and holds both arms to it. Nothing in it asks
+//! This is that target. `generated_reads.rs`'s last table
+//! tests the port's own rule; it computes the expected order in
+//! Rust from the fixture and holds the query to it. Nothing in it asks
 //! upstream. So the half can be green over a rule that is wrong — the
 //! *hand-written key list blinds both sides* shape, with the port's own
 //! `active_order` playing the key list — and step 87's evidence that it
@@ -30,7 +30,7 @@
 //!     whichever bucket it filtered into, so a listing and an answer are
 //!     not the same claim: a case whose `kind` filter picks the same row
 //!     out of either end of a reversed list agrees about the answer and
-//!     disagrees about the order. `backend_parity.rs` learned that from
+//!     disagrees about the order. `generated_reads.rs` learned that from
 //!     `the-kind-filter-decides` and this target inherits the lesson.
 //!   * **the resolved row**, per purpose, as `id path`.
 //!   * **the directory**, per purpose — [`templedb_db::checkout_root`]
@@ -78,7 +78,7 @@
 //! no tie-break at all, so for two rows sharing a key the reference's
 //! answer is whatever order SQLite happens to return. An arm over that
 //! would pin an unspecified behaviour, and `no-null-sort-key-at-all`'s
-//! neighbour in `backend_parity.rs` already measures the clause by
+//! neighbour in `generated_reads.rs` already measures the clause by
 //! sabotage. [`the_case_table_reaches_every_input_the_decision_reads`]
 //! therefore asserts that **no** case holds a tie, so the omission is a
 //! property of the table rather than of nobody having looked.
@@ -384,7 +384,7 @@ const OWNER: i64 = 7001;
 const ENDED: i64 = 7002;
 const STRANGER: i64 = 7003;
 
-/// `#[rustfmt::skip]` for `backend_parity.rs`'s reason, which is the
+/// `#[rustfmt::skip]` for `generated_reads.rs`'s reason, which is the
 /// table's legibility rather than a preference: a `Row` is six fields
 /// and rustfmt puts each on its own line, so the table becomes several
 /// hundred lines longer and a reader can no longer see which column differs
@@ -1038,7 +1038,7 @@ fn compare(arm: &str, prefixes: &[&str]) {
 /// two are one claim about one query: a reversed list that still
 /// resolves the same row is a difference this comparison reports and a
 /// per-purpose arm would hide, which is the `the-kind-filter-decides`
-/// lesson from `backend_parity.rs` arriving one target over.
+/// lesson from `generated_reads.rs` arriving one target over.
 ///
 /// `session` is here too, and it is the input rather than the output:
 /// the whole arm is void if the two sides disagree about which session
@@ -1482,7 +1482,7 @@ fn the_case_table_reaches_every_input_the_decision_reads() {
             "`{}` ties two active rows on `checkout_at`. Upstream has no tie-break, so \
              its answer there is whatever order SQLite happens to return and this target \
              would be pinning an unspecified behaviour. The clause is measured by \
-             sabotage in `backend_parity.rs` instead",
+             sabotage in `generated_reads.rs` instead",
             case.name
         );
         // Two NULL keys are also a tie, and the loop above cannot see

@@ -120,15 +120,8 @@
 //! direction as a wrong column, so the argument for checking them is the
 //! argument above, unchanged.
 //!
-//! **Postgres.** `schema/postgres/001_read_subset.sql` is a ninth
-//! hand-written schema, checked by `just sweep-pg` through the commands
-//! that read it rather than by a column comparison. It is out of scope
-//! here because its reference is not the live SQLite file — and since
-//! step 62 there is a column in it that `sweep-pg` cannot reach either:
-//! `vcs_sessions.author` was mirrored for `all_sessions_view`, which has
-//! no command above it, so no invocation drives the column and the
-//! cross-backend sweep agrees about it by never asking. Recorded here
-//! because this file is where the gap in schema coverage belongs.
+//! **Postgres.** `schema/postgres/001_read_subset.sql`, which the write
+//! tests use until they move to SQLite, is not compared.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -141,17 +134,12 @@ const CRATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 /// Tables this port owns rather than reproduces.
 ///
 /// An exemption list is the part of this file most likely to rot, so it
-/// is two entries and each one names why it cannot be checked against a
-/// live table.
+/// says why an entry cannot be checked against a live table.
 ///
 /// - `t` is the scratch table three `SqliteStore` unit tests create in
 ///   an in-memory database to prove the connection works. It is not a
 ///   reproduction of anything.
-/// - `mirror_provenance` is the port's own, written into the mirrored
-///   Postgres by `mirror.rs` to record which SQLite file a copy came
-///   from and when. It has no live SQLite counterpart by design — the
-///   authority it describes is the thing it is absent from.
-const PORT_OWNED: &[&str] = &["t", "mirror_provenance"];
+const PORT_OWNED: &[&str] = &["t"];
 
 /// A `CREATE TABLE` found in the port's own source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -488,6 +476,7 @@ fn the_walk_finds_every_schema_the_port_declares() {
         "templedb-cli/tests/search_parity.rs",
         "templedb-cli/tests/reads_parity.rs",
         "templedb-cli/tests/front_door.rs",
+        "templedb-db/tests/generated_reads.rs",
     ] {
         assert!(
             by_file.contains_key(expected),

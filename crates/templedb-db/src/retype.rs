@@ -127,7 +127,7 @@
 //!
 //! That is not a style choice and it is not avoidable here. The reader
 //! and the writer point at different databases: the dry form reads the
-//! parity mirror or the live SQLite file, and the write goes to the
+//! live SQLite file, and the write goes to the
 //! Postgres scratch. A fuzzy resolution on the read side would score a
 //! name against one database and stamp the resulting id into another.
 //! `intent create` recorded the same forcing in step 31; this is the
@@ -387,7 +387,7 @@ pub fn propose(store: &dyn Store, filter: &RetypeFilter<'_>) -> Result<RetypePro
 ///
 /// `--apply` cannot use [`propose`] and the reason is not convenience:
 /// the read handle and the write handle point at *different databases*
-/// — the parity mirror or the live SQLite file on one side, the
+/// — the live SQLite file on one side, the
 /// Postgres scratch on the other. A proposal computed against the
 /// reader and applied to the writer would update rows chosen from
 /// another database's contents, which is a worse failure than any this

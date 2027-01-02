@@ -62,12 +62,7 @@ pub const NO_PATH: i32 = 3;
 /// holds. Python's `intent apply` exit 4, and the first status in this
 /// port above 3 that travels out of an error.
 ///
-/// It already existed as a literal `Ok(4)` in `mirror --check`'s arm,
-/// which is a different claim with the same number — "this mirror is
-/// stale" against "this proposal is". They are not unified and the
-/// number is not shared by accident: both mean *the state you were
-/// told about has moved*, which is the only reading under which one
-/// script could sensibly branch on 4 from either.
+/// It means *the state you were told about has moved*.
 pub const STALE_BASE: i32 = 4;
 
 /// An error that remembers which exit status it should produce.

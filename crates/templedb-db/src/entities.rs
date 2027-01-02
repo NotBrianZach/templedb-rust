@@ -1,6 +1,5 @@
 //! `templedb entity ...` reads — the graph layer.
 
-use crate::dialect::Dialect;
 use crate::like::escape_like;
 use crate::store::Store;
 use crate::value::Value;
@@ -259,30 +258,8 @@ pub struct EntityMatch {
 ///    `(observed_at DESC, kind, external_ref)` makes the first page
 ///    stable and reviewable.
 ///
-/// That tie-break is also where the two backends can disagree without
-/// saying so: it sorts on text, SQLite compares text with BINARY
-/// collation, and Postgres uses the database's. The Postgres schema
-/// declares `kind` and `external_ref` as `COLLATE "C"` so the two agree
-/// — see `schema/postgres/001_read_subset.sql`.
-///
-/// Those two are divergences from **Python**, which runs on SQLite and
-/// which this function's SQLite arm reproduces. There are two more that
-/// are divergences between this port's two **backends** rather than from
-/// Python, and neither is the collation — one is the escape and one is
-/// SQLite's own `LIKE`:
-///
-/// 3. **A term holding a U+0000 makes upstream's pattern `%`.** SQLite's
-///    `LIKE` truncates its pattern at the first NUL, so the SQLite arm
-///    answers *every* row and the Postgres arm answers the rows that
-///    hold a NUL. An upstream defect, reachable from a library caller
-///    only, and not reproduced.
-/// 4. **A plain ASCII term can match the stored escape.** `0b` is a
-///    substring of the stored form of `a\0b` and of nothing in the
-///    SQLite text, so the Postgres arm returns a row upstream correctly
-///    omits. Nothing exotic is in that input.
-///
-/// See the body, and the README's step 82 for the case matrix both were
-/// measured over.
+/// A term holding a U+0000 makes the pattern `%`, as in Python: SQLite's
+/// `LIKE` stops at the first NUL.
 pub fn search_entities(
     store: &dyn Store,
     query: &str,
@@ -298,75 +275,8 @@ pub fn search_entities(
     // comparable; fixing it belongs with a decision about which
     // collation the column should have.
     //
-    // **This comment used to say Postgres's `lower()` is "not
-    // ASCII-only — it is locale-aware", call that a place where a
-    // non-ASCII query could disagree across backends, and say the
-    // difference was "recorded in the README's known gaps". All three
-    // clauses were false, the third of them checkably so: no such
-    // entry has ever existed, in that section or any other.** Measured
-    // 2026-12-22 against the scratch database, PostgreSQL 18.6 and
-    // SQLite 3.53.3:
-    //
-    //   lower('ÄÖÜ-ÉÈ-ΣΣ' COLLATE "C")  ->  ÄÖÜ-ÉÈ-ΣΣ   (unchanged)
-    //   lower('ÄÖÜ-ÉÈ-ΣΣ')              ->  ÄÖÜ-ÉÈ-ΣΣ   (unchanged)
-    //   sqlite  lower('ÄÖÜ-ÉÈ-ΣΣ')      ->  ÄÖÜ-ÉÈ-ΣΣ   (unchanged)
-    //
-    // `lower()` takes its collation from its argument, and the schema
-    // declares `label` and `external_ref` as `COLLATE "C"` — the same
-    // declaration the doc comment above already cites for the
-    // `ORDER BY`. So the fold is ASCII-only on both engines and the two
-    // agree. The second line is why it would agree even without the
-    // column declaration: this cluster is `datcollate=C, datctype=C`.
-    // The claim sat three lines from the schema that refutes it and
-    // nothing compared the column; see the README's step 82.
-    //
-    // What does differ is the **escape**, and it is not about case at
-    // all. `mirror` escapes every text column, so the Postgres arm
-    // reads `label` and `external_ref` in their stored form, where a
-    // U+0000 is U+0001 `'0'` and a U+0001 is U+0001 `'1'`. The pattern
-    // is therefore escaped the way the stored text is, exactly as
-    // `search.rs`'s prefilter does and for the same reason. Measured
-    // over the four logical labels `a<NUL>b`, `a<SOH>b`, `a0b`, `a1b`:
-    //
-    //   term     sqlite (reference)  raw pattern      escaped pattern
-    //   U+0001   a<SOH>b             a<NUL>b a<SOH>b  a<SOH>b
-    //   U+0000   every row           wire error       a<NUL>b
-    //
-    // The `every row` is not a typo and is the thing to read twice:
-    // SQLite's `LIKE` truncates its own *pattern* at the first U+0000,
-    // so upstream's `%<NUL>%` is `%` and `entity search` on a
-    // NUL-bearing term returns every row up to the limit. That is an
-    // upstream defect, measured with its control in the README's step
-    // 82, and it is why only the first of these two rows is an
-    // agreement: on the second the two arms are **declared diverging**,
-    // with the Postgres arm answering the question that was asked.
-    //
-    // So this branch closes both of the term-side classes in the sense
-    // that matters here — the Postgres arm now answers each of them
-    // correctly — and it closes only the first of them in the sense of
-    // *agreeing with upstream*. It turns the U+0001 term from two rows
-    // into SQLite's one, and the U+0000 term from `invalid byte
-    // sequence for encoding "UTF8": 0x00` into an answer SQLite is the
-    // one that gets wrong. `argv` cannot carry a U+0000, so that second
-    // one is a library caller only — the same reach `search.rs`
-    // records.
-    //
-    // It does **not** close the stored-side class, and that one needs no
-    // control character in the term at all: a plain `0b` matches the
-    // stored form of `a<NUL>b`, which contains `0b`, where SQLite's
-    // `a<NUL>b` does not. Unlike `search.rs`'s prefilter there is no
-    // narrowing stage below this — the LIKE *is* the answer — so that is
-    // a ghost row and not a wider candidate set. It is a declared
-    // divergence rather than a gap; see the README's *`external_ref` and
-    // `label` a third time, in a command's output* for the measurement,
-    // for the live exposure of 0, and for why closing it is a `LIMIT`
-    // decision rather than a query change.
     let lowered = query.to_lowercase();
-    let term = match store.dialect() {
-        Dialect::Sqlite => std::borrow::Cow::Borrowed(lowered.as_str()),
-        Dialect::Postgres => crate::pgtext::escape(&lowered),
-    };
-    let pattern = format!("%{}%", escape_like(&term));
+    let pattern = format!("%{}%", escape_like(&lowered));
     let (kind_clause, limit_idx) = match kind {
         Some(_) => (" AND kind = ?2", 3),
         None => ("", 2),
@@ -771,8 +681,8 @@ pub const BUCKETS: [usize; 7] = [1, 4, 16, 64, 256, 1024, FRONTIER_CHUNK];
 /// Which bucket a frontier of `n` anchors is padded up to.
 ///
 /// Public for one reason, which is the only reason it is not private:
-/// `backend_parity.rs` compares the two dialect arms of [`membership`]
-/// at a chosen bucket per case, and padding is a semantic no-op — so
+/// `generated_reads.rs` walks a graph at a chosen bucket per case, and
+/// padding is a semantic no-op — so
 /// nothing about an *answer* can tell one bucket from another, and a
 /// change to [`BUCKETS`] would silently turn five cases into one case
 /// run five times. The target asserts this function against each case's
@@ -867,107 +777,26 @@ fn fetch_frontier(
 /// A `col IN <set>` predicate, plus the parameters that fill it and the
 /// next free placeholder index.
 ///
-/// How a set of ids is handed to the server is the one place the two
-/// dialects genuinely differ here, and the fork is worth it because the
-/// alternative was measured and was worse. The first version used the
-/// `IN`-list form for both backends, on the theory that one SQL string
-/// is safer than two — and it made Postgres *slower* than the per-node
-/// version it replaced, 74 ms against 61 ms, because padding a 300-id
-/// level up to a 1,024-placeholder bucket makes the server probe the
-/// index 724 times for ids that are not in the set. (That was not the
-/// whole story: the join was costing more than either form. See
-/// [`collect_direction`].)
+/// One placeholder per id, padded up to a bucket so the statement cache has
+/// a handful of entries and not one for every width. Padding repeats an id
+/// that is there already, and `IN` is set membership, so it adds no rows.
 ///
-/// Both forms are set membership over the same ids and neither decides
-/// anything about which rows come back or in what order — the ordering
-/// moved to Rust (see [`collect_direction`]) — so this is the kind of
-/// dialect difference that is safe to fork. `backend_parity.rs` is what
-/// checks the claim on inputs the live mirror has never held; the
-/// cross-backend sweep checks it on the ones it has.
-///
-/// # The second return value is arithmetic, and it is loud
-///
-/// `next_param` is the first free placeholder index, which
-/// [`collect_direction`] numbers `--via`'s relation kinds from. The two
-/// arms compute it differently — `2` always on Postgres, `width + 1` on
-/// SQLite — and the obvious worry is that an off-by-one there renders a
-/// *different predicate* rather than an error, since a padded id is a
-/// perfectly good value to find in an `IN` list.
-///
-/// **It does not, on either engine, and that was measured rather than
-/// argued** (2026-12-17, five sabotages, each reverted before the next):
-///
-/// * SQLite. rusqlite compares the parameter vector's length against the
-///   highest `?N` the statement names, so shifting the kinds either way
-///   changes that count by one and the query is rejected before it runs:
-///   `Wrong number of parameters passed to query. Got 3, needed 2`.
-/// * Postgres. The shifted index leaves a `$N` with nothing bound to it,
-///   and the statement fails at prepare time:
-///   `ERROR: could not determine data type of parameter $2`.
-///
-/// So the arithmetic cannot fail quietly. The failure that *is* quiet is
-/// the **width** — see the preconditions below, and `bucket_for` padding
-/// to less than `ids.len()`, which drops anchors with no error at all.
-/// `backend_parity.rs`'s `membership` cases hold both; see that file for
-/// which of them the live sweep already reaches.
-///
-/// # Preconditions, and why they are asserted rather than documented
-///
-/// `ids` must be non-empty and no longer than [`FRONTIER_CHUNK`]. Both
-/// call sites satisfy this by construction — each iterates
-/// `chunks(FRONTIER_CHUNK)`, which yields nothing for an empty slice
-/// and nothing longer than the chunk — so the assertion below is
-/// unreachable today and no live walk has ever approached it (the
-/// widest frontier in the whole sweep is 548 anchors, measured
-/// 2026-12-17).
-///
-/// It is an assertion and not a comment because **the two arms diverge
-/// silently outside that range, in opposite directions**, measured
-/// 2026-12-17:
-///
-/// * Empty. Postgres renders `col = ANY(?1::bigint[])` with an empty
-///   array, which matches nothing and raises nothing. SQLite panics on
-///   `ids.len() - 1`. One well-defined answer, one crash.
-/// * Longer than [`FRONTIER_CHUNK`]. At 4,097 ids the SQLite arm emits
-///   4,096 placeholders and 4,096 parameters and **drops the last id
-///   with no error at all**, because [`bucket_for`]'s `unwrap_or`
-///   returns a width below `n`. Postgres passes all 4,097. The two arms
-///   then read different sets of rows, which is this README's one
-///   unacceptable outcome.
-///
-/// Neither is a shipping bug — nothing can call it that way. Both were
-/// undocumented, and a silent wrong answer for a future caller is worse
-/// than a panic, so the range is now checked on both arms at once.
-fn membership(dialect: Dialect, col: &str, ids: &[i64]) -> (String, usize, Vec<Value>) {
+/// `ids` must hold at least one id and no more than [`FRONTIER_CHUNK`]. Past
+/// that, [`bucket_for`] returns too small a width and the last ids would be
+/// dropped with no error, so it is asserted. Both callers chunk.
+fn membership(col: &str, ids: &[i64]) -> (String, usize, Vec<Value>) {
     assert!(
         !ids.is_empty() && ids.len() <= FRONTIER_CHUNK,
         "membership() was given {} ids; callers must chunk at {FRONTIER_CHUNK} and never \
-         pass an empty set. Outside that range the two dialect arms disagree silently — \
-         see this function's doc comment",
+         pass an empty set",
         ids.len()
     );
-    match dialect {
-        // One parameter whatever the width, so the SQL text never
-        // changes and the prepared statement is reused on every level.
-        Dialect::Postgres => (
-            format!("{col} = ANY(?1::bigint[])"),
-            2,
-            vec![Value::IntSet(ids.to_vec())],
-        ),
-        // SQLite has no array type, so one placeholder per id, padded
-        // up to a bucket so the statement cache has a handful of
-        // entries rather than one per distinct width. Padding repeats
-        // an id already present and `IN` is set membership, so it adds
-        // no rows.
-        Dialect::Sqlite => {
-            let width = bucket_for(ids.len());
-            let marks: Vec<String> = (1..=width).map(|i| format!("?{i}")).collect();
-            let padded = (0..width)
-                .map(|i| Value::from(ids[i.min(ids.len() - 1)]))
-                .collect();
-            (format!("{col} IN ({})", marks.join(",")), width + 1, padded)
-        }
-    }
+    let width = bucket_for(ids.len());
+    let marks: Vec<String> = (1..=width).map(|i| format!("?{i}")).collect();
+    let padded = (0..width)
+        .map(|i| Value::from(ids[i.min(ids.len() - 1)]))
+        .collect();
+    (format!("{col} IN ({})", marks.join(",")), width + 1, padded)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1023,12 +852,9 @@ fn collect_direction(
     let mut mine: HashMap<i64, Vec<(i64, Edge)>> = HashMap::new();
 
     for chunk in frontier.chunks(FRONTIER_CHUNK) {
-        let (pred, next_param, mut params) = membership(store.dialect(), anchor_col, chunk);
+        let (pred, next_param, mut params) = membership(anchor_col, chunk);
 
-        // Every placeholder is numbered. rusqlite accepts a bare `?`
-        // and would let this file mix the two forms; Postgres has no
-        // anonymous placeholder at all, so `Dialect::bind` rejects one
-        // rather than guessing an index. `via` follows the anchors.
+        // Every placeholder is numbered, and `via` follows the anchors.
         let via_clause = if via.is_empty() {
             String::new()
         } else {
@@ -1133,7 +959,7 @@ type PeerDetail = (String, String, Option<String>);
 fn fetch_entity_details(store: &dyn Store, ids: &[i64]) -> Result<HashMap<i64, PeerDetail>> {
     let mut out = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(FRONTIER_CHUNK) {
-        let (pred, _, params) = membership(store.dialect(), "id", chunk);
+        let (pred, _, params) = membership("id", chunk);
         let rows = store
             .query(
                 &format!("SELECT id, kind, external_ref, label FROM entities WHERE {pred}"),

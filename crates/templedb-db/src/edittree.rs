@@ -418,7 +418,7 @@ pub struct RetiredEditCheckout {
 /// own with the measurement in *Known gaps*, and closed by **step 87**,
 /// which re-ran the placement over `checkouts` itself and ran
 /// `CheckoutRepository.resolve` to find what directory the reference
-/// names. The standing check is `backend_parity.rs`'s seventh case
+/// names. The standing check is `generated_reads.rs`'s last case
 /// table; this one is unchanged.
 ///
 /// # No error is swallowed, because upstream swallows none

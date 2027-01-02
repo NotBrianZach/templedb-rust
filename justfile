@@ -309,6 +309,12 @@ search-oracle:
 reads-oracle:
     cargo test -p templedb-cli --test reads_parity -- --ignored --nocapture
 
+# Take the description of every command over from the installed Python
+# `templedb`, for `admin schema`. `reads-oracle` and `sweep` fail until
+# this is run when Python's commands change.
+commands-json:
+    python3 scripts/command-list.py --json
+
 # Each command the front door answers, asked of it and of Python.
 door-oracle:
     cargo test -p templedb-cli --test front_door -- --ignored --nocapture
@@ -463,8 +469,7 @@ checkout-oracle:
 # generated project in the scratch Postgres. One of the two sides needs
 # a server, so `check` -- the no-Postgres gate -- cannot have this.
 #
-# PG_SCRATCH, never PG_PARITY_*, and for `write-test`'s reason doubled:
-# `mirror` opens parity with TRUNCATE, and this target's own sabotage
+# PG_SCRATCH, for `write-test`'s reason doubled: this target's own sabotage
 # runs are how its arms were sized -- a sabotaged `commit` binary really
 # does write, which is why every arm digests both databases before and
 # after. The arms also run with --test-threads=1: both tests build the
@@ -494,13 +499,6 @@ set-oracle:
 # Every implemented invocation plus summary's panes, diffed against the Python templedb.
 sweep: build
     bash scripts/parity-sweep.sh python
-
-# The same sweep across backends. PGURL is a mirrored Postgres; see
-# `templedb-rs mirror`.
-
-# SQLite vs a mirrored Postgres, the same invocations.
-sweep-backends PGURL: build
-    bash scripts/parity-sweep.sh backends {{PGURL}}
 
 # The sweep against a previous templedb-rs build (the regression form).
 sweep-regress OLDBIN: build
@@ -566,54 +564,13 @@ check-hermetic:
     tar --exclude=./target --exclude=./.git -cf - . | tar -xf - -C "$src"
     nix flake check --print-build-logs "path:$src"
 
-# The whole gate, Postgres included. This is the one to point CI at.
+# `check`, and the write path. Needs a running cluster: `just pg-up`.
 #
-# `check` has never been the whole gate and reading it as one is the
-# mistake this recipe exists to prevent: it runs the unit tests, the
-# oracles and the Python sweep, and it does NOT run the cross-backend
-# sweep, the mirror freshness check, the gate oracle or the write
-# tests. Those four are the only verification the write path has — a
-# write cannot be byte-diffed against Python, ever — so a gate that
-# skipped them was skipping the newest and least-settled third of the
-# port.
-#
-# `gate-oracle` is the fourth and it arrived 2026-12-09 as the first
-# entry in that list that is NOT a cross-read: it byte-diffs a write
-# command's refusal against CPython's, which is possible only because a
-# refusal returns before the transaction. It is here rather than in
-# `check` because the port's half of it needs a server, not because the
-# comparison needs one — see its own comment.
-#
-# `backend-test` arrived 2026-12-16 and is the first entry here that is
-# NOT about the write path at all, which is why the sentence above
-# still says four. It compares two arms of a READ on an input the live
-# database has never held, so it is in this recipe for the one reason
-# its subject needs a server and for no reason to do with writes. If
-# anything else joins it, that paragraph needs two lists.
-#
-# Needs a running cluster (`just pg-up`) and refreshes the mirror on
-# the way through, because `sweep-pg` refuses a stale one.
-#
-# Ordered cheapest-first so a failure arrives early: formatting and
-# lints, then hermetic tests, then the schema check, then the
-# interpreter oracles, then the gate oracle, then the two sweeps, then
-# the writes.
-#
-# The schema check is the one position in that list set by something
-# other than cost — see its own comment. It is also the only entry here
-# that neither `check` nor this recipe could run before 2026-11-27,
-# because for the length of one draft it was in no recipe at all.
-#
-# `pg-check` is deliberately NOT in this list, and it was for one
-# revision. It asks whether the mirror is current and exits 4 when it
-# is not -- which is a true answer and a useless gate, because any
-# `templedb commit` anywhere makes it stale and one had happened
-# within the hour the first time this ran. `sweep-pg-fresh` re-mirrors
-# first and `sweep-pg` refuses a stale copy anyway, so the staleness
-# question is already answered here, by the step that can fix it.
-# Keep `pg-check` for the question it is actually for: "is the mirror
-# I am about to read by hand still a copy?"
-check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle reads-oracle door-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle set-oracle oracle sweep sweep-pg-fresh backend-test write-test
+# The write tests need a server until the writes go to SQLite, which is
+# 2.1 and 2.2 of docs/PLAN.md. Then this recipe goes and `check` is all.
+
+# The whole gate, the Postgres writes included.
+check-all: fmt-check lint test check-hermetic schema-check roster-oracle message-oracle search-oracle reads-oracle door-oracle staged-oracle doctor-oracle checkout-oracle status-oracle gate-oracle set-oracle oracle sweep write-test
 
 # --- Postgres ---------------------------------------------------------
 #
@@ -627,19 +584,8 @@ check-all: fmt-check lint test check-hermetic schema-check roster-oracle message
 # gitignored; it is also not DB-tracked, so `templedb commit` will not
 # try to swallow a database cluster.
 #
-# TWO databases, because `mirror` opens with TRUNCATE:
-#
-#   templedb_parity   faithful copy, written ONLY by `mirror`, read by
-#                     the sweep. The port connects as a read-only role
-#                     so it cannot write this one by mistake -- the
-#                     server-enforced replacement for SQLite's
-#                     SQLITE_OPEN_READ_ONLY flag.
-#   templedb_scratch  the write-path target. Disposable, re-mirrored at
-#                     will, read-write.
-#
-# Sharing one database would make a sweep run after a write test report
-# the port's own writes as parity failures, and the next re-mirror would
-# silently destroy whatever the write tests built.
+# One database, `templedb_scratch`: what the write tests write to.
+# Disposable.
 
 # The cluster lives OUTSIDE the project tree, and must.
 #
@@ -654,9 +600,6 @@ check-all: fmt-check lint test check-hermetic schema-check roster-oracle message
 # cluster internals end up in content_blobs, and a later materialise
 # could write over a running server's state.
 #
-# $XDG_DATA_HOME rather than $XDG_RUNTIME_DIR: the parity database is a
-# ~190k-row mirror that costs a `just mirror` to rebuild, so it should
-# survive a logout. Only the socket is in the runtime dir.
 PGDATA := env_var_or_default("XDG_DATA_HOME", env_var("HOME") / ".local/share") / "templedb-rs/pgdata"
 PGPORT := "55432"
 
@@ -676,7 +619,7 @@ PGPORT := "55432"
 # than by anyone who can open a local port.
 PGHOST := env_var_or_default("XDG_RUNTIME_DIR", "/tmp") / "templedb-rs-pg"
 
-# Initialise the cluster if absent, start it, create both databases.
+# Initialise the cluster if absent, start it, create the database.
 pg-up:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -694,25 +637,8 @@ pg-up:
                --options="-p {{PGPORT}} -k {{PGHOST}} -c listen_addresses=" \
                --log="{{PGDATA}}/server.log" start
     fi
-    # Idempotent: both may already exist.
-    createdb -h "{{PGHOST}}" -p {{PGPORT}} templedb_parity 2>/dev/null || true
+    # It may already exist.
     createdb -h "{{PGHOST}}" -p {{PGPORT}} templedb_scratch 2>/dev/null || true
-    # The read-only role on the parity database. This is the part that
-    # makes "two databases" a guarantee rather than a convention: the
-    # port reads parity as templedb_ro and is refused by the server if
-    # it tries to write, which is what replaces SQLITE_OPEN_READ_ONLY.
-    # `mirror` connects as the owner instead, because it must TRUNCATE
-    # and COPY.
-    psql -h "{{PGHOST}}" -p {{PGPORT}} -d postgres -q -c \
-        "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='templedb_ro')
-         THEN CREATE ROLE templedb_ro LOGIN; END IF; END \$\$;"
-    # Applied to existing tables and, via default privileges, to the
-    # ones a later `mirror --create-schema` will create.
-    psql -h "{{PGHOST}}" -p {{PGPORT}} -d templedb_parity -q \
-        -c "GRANT CONNECT ON DATABASE templedb_parity TO templedb_ro" \
-        -c "GRANT USAGE ON SCHEMA public TO templedb_ro" \
-        -c "GRANT SELECT ON ALL TABLES IN SCHEMA public TO templedb_ro" \
-        -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO templedb_ro"
     psql -h "{{PGHOST}}" -p {{PGPORT}} -d postgres -tAc \
         "SELECT datname FROM pg_database WHERE datname LIKE 'templedb%' ORDER BY datname"
 
@@ -722,65 +648,12 @@ pg-down:
 pg-status:
     pg_ctl --pgdata="{{PGDATA}}" status || true
 
-# The parity database is a copy and the scratch one is disposable by
-# design, so this loses nothing a `mirror` run cannot rebuild.
-
 # Stop the cluster and delete it.
 pg-nuke: pg-down
     rm -rf "{{PGDATA}}"
 
-# Owner connection: only `mirror` should use this one.
-PG_PARITY_RW := "postgresql://?host=" + PGHOST + "&port=" + PGPORT + "&dbname=templedb_parity"
-# Read-only connection: everything that reads parity uses this.
-PG_PARITY_RO := "postgresql://templedb_ro@?host=" + PGHOST + "&port=" + PGPORT + "&dbname=templedb_parity"
-# The write-path target. Read-write by design, disposable.
+# What the write tests write to.
 PG_SCRATCH := "postgresql://?host=" + PGHOST + "&port=" + PGPORT + "&dbname=templedb_scratch"
-
-# --create-schema is the destructive half, so it belongs on a first run
-# only: on an existing mirror the CREATE TABLEs fail and nothing is
-# copied, which is the right outcome for a typo'd URL.
-
-# Copy the read subset from live SQLite into templedb_parity (first run).
-mirror: build
-    ./target/release/templedb-rs mirror --to "{{PG_PARITY_RW}}" --create-schema
-
-mirror-refresh: build
-    ./target/release/templedb-rs mirror --to "{{PG_PARITY_RW}}"
-
-# Is the parity database still a faithful copy? Exits 4 if not.
-pg-check: build
-    ./target/release/templedb-rs mirror --check --to "{{PG_PARITY_RO}}"
-
-# The cross-backend sweep against the local parity database, through the
-# read-only role. Refuses to run on a stale mirror -- see the staleness
-# note in scripts/parity-sweep.sh.
-sweep-pg: build
-    bash scripts/parity-sweep.sh backends "{{PG_PARITY_RO}}"
-
-# Refresh first, then sweep. The convenience form, and the one to reach
-# for in practice: any `templedb commit` anywhere adds rows and makes
-# the mirror stale, so the bare `sweep-pg` refuses more often than not.
-#
-# Deliberately NOT what `sweep-pg` does on its own. Auto-refreshing
-# would hide the staleness the check exists to surface, and a sweep that
-# silently re-copies 194k rows before every run is a different, slower
-# command wearing the same name.
-sweep-pg-fresh: mirror-refresh sweep-pg
-
-# Prove the read-only role is actually enforced rather than assumed.
-# Expected: the SELECT succeeds and the UPDATE is refused.
-pg-verify-ro:
-    #!/usr/bin/env bash
-    set -uo pipefail
-    echo -n "read as templedb_ro:  "
-    psql "{{PG_PARITY_RO}}" -tAc "SELECT count(*) FROM projects" || echo FAILED
-    echo -n "write as templedb_ro: "
-    if psql "{{PG_PARITY_RO}}" -q -c "UPDATE projects SET name = name" 2>/dev/null; then
-        echo "ACCEPTED -- the role is not read-only, this is a bug"
-        exit 1
-    else
-        echo "refused (correct)"
-    fi
 
 # The write path, against the scratch Postgres (needs a server).
 #
@@ -789,11 +662,6 @@ pg-verify-ro:
 # `cargo test` still runs with no server, which is a property the README
 # advertises and which the write path must not quietly cost.
 #
-# PG_SCRATCH, never PG_PARITY_*: `mirror` opens the parity database
-# with TRUNCATE, and a write test that landed there would be destroyed
-# by the next re-mirror while reporting its own writes as parity
-# failures in between.
-#
 # --test-threads=1 because every test creates and drops a project, and
 # two of them racing on `MAX(id) + 1000` would collide on the slug's
 # UNIQUE constraint.
@@ -801,137 +669,11 @@ write-test:
     TEMPLEDB_WRITE_URL="{{PG_SCRATCH}}" \
         cargo test --test write_parity -- --ignored --test-threads=1
 
-# The dialect-split reads, each on a shape the live database has never
-# held (needs a server).
-#
-# Steps 75 through 81, and the only target here whose reference is the
-# *other arm*. Five functions rather than one file, which is why this
-# comment no longer says "the dialect-split `summary` reads" as it did
-# until step 77: `summary.rs`'s `invariant_results`, `fleet_reconciles`
-# and `hygiene`, `entities.rs`'s `membership`, and `search.rs`'s term
-# escaping. With the fifth, every dialect split in the library is
-# compared here.
-#
-# Two of the five are not the same kind of comparison as the other three
-# and the difference decides what a green run means: their two arms are
-# deliberately *not* given the same bytes, because `mirror` escapes
-# every text column on the way into Postgres. `search.rs` answers that by
-# escaping the term on one arm only, so that fixture reproduces `mirror`
-# rather than declaring one input. `hygiene` does not answer it at all:
-# on two of its seven cases the arms return different slugs, so that half
-# asserts the *set* of differing cases instead of agreement. See the
-# section comments in the target.
-#
-# `sweep-pg` compares the two backends on the live database, and for the
-# first two the arms differ only where that database is flat --
-# `invariant_results` only on a tie, which `invariant_checks` has never
-# held (0 of 56 check names over 20,577 rows, 2026-12-16), and
-# `fleet_reconciles` on three shapes `fleet_machines` and
-# `reconcile_runs` between them have none of (2026-12-17). So this
-# generates them and compares there.
-#
-# `membership` is the exception, and step 77 measured that rather than
-# assuming it: the live sweep *does* reach that split, at two of the
-# seven buckets, and every sabotage the six generated cases catch the
-# live gate catches too. What is generated here is the five wider
-# buckets and the `--via` widths of one and three, which the sweep's one
-# `--via` row has none of.
-#
-# PG_SCRATCH, never PG_PARITY_*, and here the reason is sharper than
-# `write-test`'s: the parity database is the one `sweep-pg` reads, so a
-# generated tied row left in it would make the cross-backend sweep
-# disagree with the Python sweep about a row neither implementation
-# wrote.
-#
-# --test-threads=1: all thirteen tests clear and refill the same id
-# band, in nine tables -- `invariant_checks`, `fleet_machines`,
-# `reconcile_runs`, `entities`, `relations`, `projects`,
-# `project_files`, `content_blobs` and `file_contents` -- so in parallel
-# each would be reading the others' rows. Still nine tables at thirteen
-# tests: step 81's `hygiene` half and step 82's `entity search` half
-# both read `entities`, which the `membership` half already uses, and
-# both reuse `GRAPH_SCHEMA` rather than declaring their own.
-#
-# Serial execution is load-bearing for step 82's half in a way it is not
-# for the others, and the reason is worth naming: `search_entities` is
-# the only query in that file with **no id filter** -- it scans the
-# whole table -- so a row another half left behind would be a match
-# rather than a primary-key collision. That half narrows by a `kind` no
-# other row carries for exactly that reason. Measured: removing the
-# `kind` clause catches nothing, 3 runs of 3, because serial execution
-# already leaves the table empty when it runs. The narrowing is what
-# keeps that true under a future `--test-threads` change.
-#
-# `content_blobs` is the one keyed by text rather than by an id, so
-# step 78's rows are cleared by an `escapes-` prefix instead; the 112
-# rows other targets leave in that table are left alone, which they can
-# be, because they have no `file_contents` row and `search_content`
-# reads the join.
-#
-# Before `write-test` rather than after, which is this file's
-# cheapest-first rule. Re-measured 2026-12-24 with nothing to rebuild on
-# either side, five consecutive runs of the sixteen tests:
-# 2.07 / 2.13 / 1.94 / 2.13 / 2.12 s. The `write-test` figure it is
-# ordered against is 2026-12-22's 4-6 s over three and is NOT
-# re-measured here, so the comparison is between a current number and a
-# recorded one; the gap is wide enough that it decides the ordering
-# either way, which is the only thing these figures are for. Step 87's
-# three tests added about 0.6 s to the thirteen below, which is the
-# largest increment yet recorded and is three tests rather than two.
-# Step 82's two tests added about 0.19 s to step 81's eleven at
-# 1.24-1.34 s, step 81's two added about 0.28 s to step 80's nine at
-# 0.98-1.04 s, and step 78's five cases added 0.30 s to step 77's
-# 0.79 s before that. **The figure is not the point and goes stale every
-# time a half is added** — the ordering the rule decides has held at
-# every figure yet recorded, because the increments are tenths and the
-# gap is wider than their sum. The gap itself has narrowed and is stated
-# as the pair rather than as a quotient: 1.94-2.13 s against 4-6 s now,
-# where it was 1.47 against the same 4-6 s in step 82.
-backend-test:
-    TEMPLEDB_WRITE_URL="{{PG_SCRATCH}}" \
-        cargo test -p templedb-db --test backend_parity -- --ignored --nocapture --test-threads=1
-
-# Create the write-scratch schema from the subset DDL (first run).
-#
-# Separate from `mirror`: the scratch database does not need the data,
-# only the shape — and pointing `mirror` at it would make the write
-# target a TRUNCATE target, which is the arrangement the two databases
-# exist to prevent.
+# Create the tables the write tests write to (first run).
 pg-scratch-schema:
     psql "{{PG_SCRATCH}}" -q -f schema/postgres/001_read_subset.sql
 
-# Both databases carry the subset DDL, and it is not static: it has
-# grown a column or an identity every time a write path landed —
-# `edit_intents` with the intent record, `vcs_commits` and
-# `vcs_file_states` with `vcs commit-staged`. `--create-schema` is
-# CREATE-only, so it cannot apply a change to a database that already
-# has the tables, and the symptom is remote from the cause: a `mirror`
-# run fails inside a binary COPY with a column count mismatch.
-#
-# Recreating is the right move rather than writing ALTERs. Neither
-# database is a source of truth — parity is a copy and scratch is
-# disposable — so the DDL file stays the single declaration of the shape
-# and nothing has to keep a migration list in step with it.
-#
-# Destructive, and deliberately not a dependency of anything: `mirror`
-# refilling parity afterwards is a 222,890-row copy, and the write tests
-# rebuild their own fixtures.
-
-# Rebuild both databases' schemas from the DDL. Destructive.
+# The same after the schema file has changed. Destructive.
 pg-reschema:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    for url in "{{PG_PARITY_RW}}" "{{PG_SCRATCH}}"; do
-        psql "$url" -q -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
-        psql "$url" -q -f schema/postgres/001_read_subset.sql
-        echo "reschema'd $(psql "$url" -tAc 'SELECT current_database()')"
-    done
-    # DROP SCHEMA took the grants with it, so the read-only role loses
-    # its SELECT and every parity read starts failing with "permission
-    # denied for table projects". Re-applying is the whole reason this
-    # recipe exists rather than two psql calls in a shell.
-    psql "{{PG_PARITY_RW}}" -q \
-        -c "GRANT USAGE ON SCHEMA public TO templedb_ro" \
-        -c "GRANT SELECT ON ALL TABLES IN SCHEMA public TO templedb_ro" \
-        -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO templedb_ro"
-    echo "now run: just mirror-refresh"
+    psql "{{PG_SCRATCH}}" -q -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+    just pg-scratch-schema
